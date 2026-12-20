@@ -5,11 +5,12 @@
  */
 
 import { answerCore } from "./core.js";
+import { answerValues } from "./values.js";
 import { type Answer, REJECT } from "./util.js";
 
 type Handler = (parts: string[]) => Answer | undefined;
 
-const HANDLERS: Handler[] = [answerCore];
+const HANDLERS: Handler[] = [answerCore, answerValues];
 
 /** Answer one oracle request line. Anything a codec throws is a rejection. */
 export function answer(line: string): Answer {
