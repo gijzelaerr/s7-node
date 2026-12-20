@@ -17,7 +17,7 @@ const textHex = (text: string): string => toHex(Buffer.from(text, "utf8"));
 const dashHex = (text: string): string => (text === "" ? "-" : textHex(text));
 
 /** `accept` and the fields, keeping empty ones as Lean's verdict does. */
-const verdict = (fields: string[]): Answer => ["accept", ...fields].join(" ");
+const verdict = (fields: string[]): Answer => ["accept", ...fields].join(" ").trimEnd();
 
 export function answerValues(parts: string[]): Answer | undefined {
   const [kind] = parts;

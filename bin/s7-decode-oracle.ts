@@ -7,17 +7,13 @@
 import { createInterface } from "node:readline";
 import { answer } from "../src/oracle/index.js";
 
+const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
 const output: string[] = [];
-const flush = (): void => {
-  if (output.length > 0) {
+for await (const line of lines) {
+  output.push((await answer(line.trim())) + "\n");
+  if (output.length >= 256) {
     process.stdout.write(output.join(""));
     output.length = 0;
   }
-};
-
-const lines = createInterface({ input: process.stdin, crlfDelay: Infinity });
-lines.on("line", (line) => {
-  output.push(answer(line.trim()) + "\n");
-  if (output.length >= 256) flush();
-});
-lines.on("close", flush);
+}
+process.stdout.write(output.join(""));

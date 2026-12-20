@@ -5,29 +5,26 @@
  */
 
 import { answerCore } from "./core.js";
+import { answerExtras } from "./extras.js";
+import { answerServer } from "./server.js";
 import { answerValues } from "./values.js";
 import { type Answer, REJECT } from "./util.js";
 
-type Handler = (parts: string[]) => Answer | undefined;
+type Handler = (parts: string[]) => Answer | undefined | Promise<Answer | undefined>;
 
-const HANDLERS: Handler[] = [answerCore, answerValues];
+const HANDLERS: Handler[] = [answerCore, answerValues, answerExtras, answerServer];
 
 /** Answer one oracle request line. Anything a codec throws is a rejection. */
-export function answer(line: string): Answer {
+export async function answer(line: string): Promise<Answer> {
   const parts = line.split(" ").filter((part) => part !== "");
   if (parts.length === 0) return REJECT;
   for (const handler of HANDLERS) {
     try {
-      const result = handler(parts);
+      const result = await handler(parts);
       if (result !== undefined) return result;
     } catch {
       return REJECT;
     }
   }
   return REJECT;
-}
-
-/** Register another kind handler (used as the oracle grows). */
-export function registerHandler(handler: Handler): void {
-  HANDLERS.push(handler);
 }
