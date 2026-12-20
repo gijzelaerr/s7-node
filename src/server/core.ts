@@ -162,7 +162,12 @@ function parseRequest(pdu: Buffer): Request | undefined {
   const pl = val16(pdu, 6);
   const dl = val16(pdu, 8);
   if (pdu.length - 10 !== pl + dl) return undefined;
-  return { pduType: pdu[1], sequence: val16(pdu, 4), parameters: pdu.subarray(10, 10 + pl), data: pdu.subarray(10 + pl) };
+  return {
+    pduType: pdu[1],
+    sequence: val16(pdu, 4),
+    parameters: pdu.subarray(10, 10 + pl),
+    data: pdu.subarray(10 + pl),
+  };
 }
 
 /** The data bytes `_parse_data_section` finds in a write's data section. */
@@ -249,7 +254,11 @@ function handleWrite(mem: ServerArea[], r: Request, info: JobInfo): Buffer {
         rcs.push(0x07);
         return;
       }
-      rcs.push(spec.wordLen === 0x01 ? writeBit(mem, spec.area, spec.db, spec.start, spec.bit, w) : writeItem(mem, spec.area, spec.db, spec.start, w));
+      rcs.push(
+        spec.wordLen === 0x01
+          ? writeBit(mem, spec.area, spec.db, spec.start, spec.bit, w)
+          : writeItem(mem, spec.area, spec.db, spec.start, w),
+      );
     });
     return ackData(r.sequence, [0x05, specs.length & 0xff], rcs);
   }
@@ -257,7 +266,10 @@ function handleWrite(mem: ServerArea[], r: Request, info: JobInfo): Buffer {
   if (spec === undefined) return errorReply(r.sequence, 0x8001);
   const w = sectionData(r.data);
   if (w.length === 0) return errorReply(r.sequence, 0x8001);
-  const rc = spec.wordLen === 0x01 ? writeBit(mem, spec.area, spec.db, spec.start, spec.bit, w) : writeItem(mem, spec.area, spec.db, spec.start, w);
+  const rc =
+    spec.wordLen === 0x01
+      ? writeBit(mem, spec.area, spec.db, spec.start, spec.bit, w)
+      : writeItem(mem, spec.area, spec.db, spec.start, w);
   Object.assign(info, { area: spec.area, index: spec.db, start: spec.start, size: w.length, result: rc });
   return ackData(r.sequence, [0x05, 0x01], [rc]);
 }
@@ -290,12 +302,14 @@ export function clockBytes(now: ServerClock): number[] {
 }
 
 const leapYear = (y: number): boolean => y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
-const daysInMonth = (y: number, m: number): number => (m === 2 ? (leapYear(y) ? 29 : 28) : [4, 6, 9, 11].includes(m) ? 30 : 31);
+const daysInMonth = (y: number, m: number): number =>
+  m === 2 ? (leapYear(y) ? 29 : 28) : [4, 6, 9, 11].includes(m) ? 30 : 31;
 
 /** Whether `_handle_set_clock` accepts these ten bytes. */
 function clockValid(b: Uint8Array): boolean {
   if (b.length !== 10) return false;
-  if (!(b[0] === 0 && (b[1] === 0x19 || b[1] === 0x20) && b[9] >> 4 <= 9 && (b[9] & 15) >= 1 && (b[9] & 15) <= 7)) return false;
+  if (!(b[0] === 0 && (b[1] === 0x19 || b[1] === 0x20) && b[9] >> 4 <= 9 && (b[9] & 15) >= 1 && (b[9] & 15) <= 7))
+    return false;
   const f = [b[8], b[2], b[3], b[4], b[5], b[6], b[7]].map(fromBcd);
   if (f.some((x) => x === undefined)) return false;
   const [, y, mo, d, h, mi, s] = f as number[];
@@ -332,14 +346,40 @@ function szlData(cpu: number, id: number): number[] | undefined {
     case 0x0011: {
       const mlfb = padTo(20, 0x20, ascii("6ES7 315-2EH14-0AB0"));
       return [
-        ...be16(28), ...be16(3),
-        ...be16(1), ...mlfb, 0, 0, 0, 1, 0, 0,
-        ...be16(6), ...mlfb, 0, 0, 0, 1, 0, 0,
-        ...be16(7), ...new Array<number>(20).fill(0x20), 0, 0, 0x56, 3, 3, 0,
+        ...be16(28),
+        ...be16(3),
+        ...be16(1),
+        ...mlfb,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        ...be16(6),
+        ...mlfb,
+        0,
+        0,
+        0,
+        1,
+        0,
+        0,
+        ...be16(7),
+        ...new Array<number>(20).fill(0x20),
+        0,
+        0,
+        0x56,
+        3,
+        3,
+        0,
       ];
     }
     case 0x0131:
-      return [...be16(40), ...be16(1), ...padTo(40, 0, [...be16(1), ...be16(480), ...be16(32), ...be32(12), ...be32(12)])];
+      return [
+        ...be16(40),
+        ...be16(1),
+        ...padTo(40, 0, [...be16(1), ...be16(480), ...be16(32), ...be32(12), ...be32(12)]),
+      ];
     case 0x0232:
       return [...be16(12), ...be16(1), ...be16(4), ...be16(1), ...new Array<number>(8).fill(0)];
     case 0x0424: {
@@ -356,9 +396,28 @@ function szlData(cpu: number, id: number): number[] | undefined {
 /** `_build_userdata_error_response`. */
 function userDataError(sequence: number, group: number, sub: number, seq: number, code: number): Buffer {
   return Buffer.from([
-    0x32, 0x07, 0x00, 0x00, ...be16(sequence), ...be16(12), ...be16(4),
-    0x00, 0x01, 0x12, 0x08, 0x12, 0x80 | group, sub, seq, 0x00, 0x00, ...be16(code),
-    0x0a, 0x00, 0x00, 0x00,
+    0x32,
+    0x07,
+    0x00,
+    0x00,
+    ...be16(sequence),
+    ...be16(12),
+    ...be16(4),
+    0x00,
+    0x01,
+    0x12,
+    0x08,
+    0x12,
+    0x80 | group,
+    sub,
+    seq,
+    0x00,
+    0x00,
+    ...be16(code),
+    0x0a,
+    0x00,
+    0x00,
+    0x00,
   ]);
 }
 
@@ -369,8 +428,26 @@ function userDataReply(sequence: number, group: number, sub: number, seq: number
   else if (data.length + 4 > 65535) return userDataError(sequence, group, sub, seq, 0x8000);
   else part = [0xff, 0x09, ...be16(data.length), ...data];
   return Buffer.from([
-    0x32, 0x07, 0x00, 0x00, ...be16(sequence), ...be16(12), ...be16(part.length),
-    0x00, 0x01, 0x12, 0x08, 0x12, 0x80 | group, sub, seq, 0x00, 0x00, 0x00, 0x00, ...part,
+    0x32,
+    0x07,
+    0x00,
+    0x00,
+    ...be16(sequence),
+    ...be16(12),
+    ...be16(part.length),
+    0x00,
+    0x01,
+    0x12,
+    0x08,
+    0x12,
+    0x80 | group,
+    sub,
+    seq,
+    0x00,
+    0x00,
+    0x00,
+    0x00,
+    ...part,
   ]);
 }
 
@@ -421,7 +498,14 @@ function blockInfo(mem: ServerArea[], raw: Uint8Array): number[] {
 }
 
 /** What `_handle_userdata` answers: the data (undefined for the null acknowledgement), or throws UserDataError. */
-function userDataAnswer(now: ServerClock, cpu: number, mem: ServerArea[], group: number, sub: number, data: Buffer): number[] | undefined {
+function userDataAnswer(
+  now: ServerClock,
+  cpu: number,
+  mem: ServerArea[],
+  group: number,
+  sub: number,
+  data: Buffer,
+): number[] | undefined {
   const need = (): Buffer => {
     if (data.length === 0) throw new UserDataError(0x8000);
     return sectionData(data);
@@ -472,13 +556,16 @@ function occurs(needle: string, hay: Uint8Array): boolean {
 
 /** Whether a PLC control job starts the CPU: all but copy RAM to ROM, compress and delete block. */
 function controlStarts(params: Uint8Array): boolean {
-  return occurs("P_PROGRAM", params) || !(occurs("_MODU", params) || occurs("_GARB", params) || occurs("_DELE", params));
+  return (
+    occurs("P_PROGRAM", params) || !(occurs("_MODU", params) || occurs("_GARB", params) || occurs("_DELE", params))
+  );
 }
 
 const digits5 = (n: number): number[] => ascii(String(n).padStart(5, "0"));
 
 function startUpload(s: ServerState, sequence: number, p: Buffer): Buffer {
-  if (!(p.length === 18 && p[0] === 0x1d && p[8] === 9 && p[9] === 0x5f && p[10] === 0x30 && p[17] === 0x41)) return errorReply(sequence, 0x8104);
+  if (!(p.length === 18 && p[0] === 0x1d && p[8] === 9 && p[9] === 0x5f && p[10] === 0x30 && p[17] === 0x41))
+    return errorReply(sequence, 0x8104);
   const num = asciiInt(p.subarray(12, 17));
   if (num === undefined) return errorReply(sequence, 0x8104);
   if (p[11] !== 0x41) return errorReply(sequence, 0xd209);
@@ -499,7 +586,18 @@ function upload(s: ServerState, sequence: number, p: Buffer): Buffer {
   let header: number[] = [];
   if (u.offset === 0) {
     if (u.blockNum > 65535 || block.length > 65535) return errorReply(sequence, 0x8000);
-    header = [0, 0, 1, 0, 5, 0x0a, ...be16(u.blockNum), ...be32(block.length + 36), ...new Array<number>(22).fill(0), ...be16(block.length)];
+    header = [
+      0,
+      0,
+      1,
+      0,
+      5,
+      0x0a,
+      ...be16(u.blockNum),
+      ...be32(block.length + 36),
+      ...new Array<number>(22).fill(0),
+      ...be16(block.length),
+    ];
   }
   const chunk = block.subarray(u.offset, u.offset + UPLOAD_FRAGMENT - header.length);
   const offset = u.offset + chunk.length;
@@ -523,8 +621,12 @@ function requestDownload(s: ServerState, sequence: number, p: Buffer, dataSec: B
   const ok =
     p.length === 32 &&
     [0x1a, 0, 1, 0, 0, 0, 0, 0].every((x, i) => p[i] === x) &&
-    p[8] === 0x09 && p[9] === 0x5f && p[10] === 0x30 &&
-    p[17] === 0x50 && p[18] === 0x0d && p[19] === 0x31 &&
+    p[8] === 0x09 &&
+    p[9] === 0x5f &&
+    p[10] === 0x30 &&
+    p[17] === 0x50 &&
+    p[18] === 0x0d &&
+    p[19] === 0x31 &&
     dataSec.length === 0;
   if (!ok) return errorReply(sequence, 0x8104);
   const num = asciiInt(p.subarray(12, 17));
@@ -548,7 +650,15 @@ function serviceRequest(d: Download, func: number): Buffer {
 function checkAck(d: Download, pdu: Buffer): [Buffer, Buffer] | undefined {
   const pl = val16(pdu, 6);
   const dl = val16(pdu, 8);
-  if (pdu.length < 12 || pdu[0] !== 0x32 || pdu[1] !== 0x03 || val16(pdu, 4) !== d.sequence || val16(pdu, 10) !== 0 || pdu.length !== 12 + pl + dl) return undefined;
+  if (
+    pdu.length < 12 ||
+    pdu[0] !== 0x32 ||
+    pdu[1] !== 0x03 ||
+    val16(pdu, 4) !== d.sequence ||
+    val16(pdu, 10) !== 0 ||
+    pdu.length !== 12 + pl + dl
+  )
+    return undefined;
   return [pdu.subarray(12, 12 + pl), pdu.subarray(12 + pl)];
 }
 
@@ -578,8 +688,13 @@ function downloadResponse(s: ServerState, pdu: Buffer): Buffer | undefined {
   const payload = data.subarray(4);
   const size = d.data.length + payload.length;
   if (
-    more > 1 || val16(data, 2) !== 0xfb || val16(data, 0) !== payload.length || payload.length > UPLOAD_FRAGMENT ||
-    size > d.maxSize || (more === 0) !== (size === d.maxSize) || (payload.length === 0 && more === 1)
+    more > 1 ||
+    val16(data, 2) !== 0xfb ||
+    val16(data, 0) !== payload.length ||
+    payload.length > UPLOAD_FRAGMENT ||
+    size > d.maxSize ||
+    (more === 0) !== (size === d.maxSize) ||
+    (payload.length === 0 && more === 1)
   ) {
     return reject();
   }
@@ -589,7 +704,12 @@ function downloadResponse(s: ServerState, pdu: Buffer): Buffer | undefined {
 }
 
 /** `Server._process_request` for one PDU: the reply (undefined = none), updating STATE. */
-export function handlePdu(now: ServerClock, s: ServerState, pdu: Buffer, info: JobInfo = { func: 0 }): Buffer | undefined {
+export function handlePdu(
+  now: ServerClock,
+  s: ServerState,
+  pdu: Buffer,
+  info: JobInfo = { func: 0 },
+): Buffer | undefined {
   if (pdu.length >= 2 && pdu[1] === 0x03) {
     info.func = 0x1b;
     return downloadResponse(s, pdu);

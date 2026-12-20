@@ -89,12 +89,19 @@ export function checkAddressRange(start: number, wordLen: S7WordLen, count: numb
 }
 
 function u16(value: number, what: string): number {
-  if (!Number.isInteger(value) || value < 0 || value > 0xffff) throw new RangeError(`${what} must fit in 16 bits, got ${value}`);
+  if (!Number.isInteger(value) || value < 0 || value > 0xffff)
+    throw new RangeError(`${what} must fit in 16 bits, got ${value}`);
   return value;
 }
 
 /** The 12-byte item specification of a read or write. */
-export function encodeAddress(area: S7Area, dbNumber: number, start: number, wordLen: S7WordLen, count: number): Buffer {
+export function encodeAddress(
+  area: S7Area,
+  dbNumber: number,
+  start: number,
+  wordLen: S7WordLen,
+  count: number,
+): Buffer {
   checkAddressRange(start, wordLen, count);
   const address = isElementAddressed(wordLen) ? start : start * 8;
   const out = Buffer.alloc(12);

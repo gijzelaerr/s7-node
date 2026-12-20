@@ -87,7 +87,8 @@ export function decodeFrame(frame: Uint8Array): PpiFrame {
   }
   if (t === SD2) {
     if (frame.length < 4) throw new S7ProtocolError("SD2 frame is too short");
-    if (frame[1] !== frame[2] || frame[3] !== SD2) throw new S7ProtocolError("Invalid SD2 repeated length or delimiter");
+    if (frame[1] !== frame[2] || frame[3] !== SD2)
+      throw new S7ProtocolError("Invalid SD2 repeated length or delimiter");
     const s = tail(4);
     if (s === undefined || s[0].length !== frame[1]) throw new S7ProtocolError("SD2 length mismatch");
     return finish(s[0], s[1], s[2], "sd2");
@@ -103,9 +104,17 @@ export function decodeFrame(frame: Uint8Array): PpiFrame {
 /** The bytes of a frame (the encoders without their range checks). */
 export function frameBytes(f: PpiFrame): Buffer {
   if (f.kind === "sc") return Buffer.from([SC]);
-  const body = Buffer.concat([Buffer.from([f.destination, f.source, f.control]), f.kind === "sd1" ? Buffer.alloc(0) : f.payload]);
+  const body = Buffer.concat([
+    Buffer.from([f.destination, f.source, f.control]),
+    f.kind === "sd1" ? Buffer.alloc(0) : f.payload,
+  ]);
   if (f.kind === "sd1") return Buffer.from([SD1, ...body, checksum(body), ED]);
-  if (f.kind === "sd2") return Buffer.concat([Buffer.from([SD2, body.length & 0xff, body.length & 0xff, SD2]), body, Buffer.from([checksum(body), ED])]);
+  if (f.kind === "sd2")
+    return Buffer.concat([
+      Buffer.from([SD2, body.length & 0xff, body.length & 0xff, SD2]),
+      body,
+      Buffer.from([checksum(body), ED]),
+    ]);
   return Buffer.concat([Buffer.from([SD3]), body, Buffer.from([checksum(body), ED])]);
 }
 
@@ -199,7 +208,9 @@ export const itemSize = (wordLen: number): number => (wordLen === 0x02 ? 1 : 2);
 
 function checkStart(start: number, count: number, wordLen: number): void {
   if (!Number.isInteger(start) || start < 0) throw new RangeError(`start must be a non-negative integer, got ${start}`);
-  const ok = elementAddressed(wordLen) ? start + count - 1 <= 0xffffff : start <= 0x1fffff && start + count * itemSize(wordLen) - 1 <= 0x1fffff;
+  const ok = elementAddressed(wordLen)
+    ? start + count - 1 <= 0xffffff
+    : start <= 0x1fffff && start + count * itemSize(wordLen) - 1 <= 0x1fffff;
   if (!ok) throw new RangeError("PPI start address out of range");
 }
 
@@ -208,7 +219,17 @@ const be16 = (n: number): number[] => [(n >> 8) & 0xff, n & 0xff];
 function addressSpec(area: PPIArea, start: number, count: number): number[] {
   const [code, db, wordLen] = areaSpec(area);
   const address = elementAddressed(wordLen) ? start : start * 8;
-  return [0x0a, 0x10, wordLen, ...be16(count), ...be16(db), code, (address >> 16) & 0xff, (address >> 8) & 0xff, address & 0xff];
+  return [
+    0x0a,
+    0x10,
+    wordLen,
+    ...be16(count),
+    ...be16(db),
+    code,
+    (address >> 16) & 0xff,
+    (address >> 8) & 0xff,
+    address & 0xff,
+  ];
 }
 
 /** The S7 PDU `PPIClient.read_area` sends for COUNT items. */
@@ -217,17 +238,51 @@ export function buildReadRequest(ref: number, area: PPIArea, start: number, coun
   if (!Number.isInteger(count) || count < 1) throw new RangeError("count must be at least 1");
   if (count * itemSize(wordLen) + 18 > pduLength) throw new RangeError("PPI read exceeds the negotiated PDU size");
   checkStart(start, count, wordLen);
-  return Buffer.from([0x32, 0x01, 0x00, 0x00, ...be16(ref), 0x00, 0x0e, 0x00, 0x00, 0x04, 0x01, 0x12, ...addressSpec(area, start, count)]);
+  return Buffer.from([
+    0x32,
+    0x01,
+    0x00,
+    0x00,
+    ...be16(ref),
+    0x00,
+    0x0e,
+    0x00,
+    0x00,
+    0x04,
+    0x01,
+    0x12,
+    ...addressSpec(area, start, count),
+  ]);
 }
 
 /** The S7 PDU `PPIClient.write_area` sends. */
-export function buildWriteRequest(ref: number, area: PPIArea, start: number, data: Uint8Array, pduLength: number): Buffer {
+export function buildWriteRequest(
+  ref: number,
+  area: PPIArea,
+  start: number,
+  data: Uint8Array,
+  pduLength: number,
+): Buffer {
   const wordLen = areaSpec(area)[2];
   const size = itemSize(wordLen);
-  if (data.length === 0 || data.length % size !== 0) throw new RangeError("data length must be a non-zero multiple of the item size");
+  if (data.length === 0 || data.length % size !== 0)
+    throw new RangeError("data length must be a non-zero multiple of the item size");
   if (data.length + 35 > pduLength) throw new RangeError("PPI write exceeds the negotiated PDU size");
   checkStart(start, data.length / size, wordLen);
-  const head = [0x32, 0x01, 0x00, 0x00, ...be16(ref), 0x00, 0x0e, ...be16(4 + data.length), 0x05, 0x01, 0x12, ...addressSpec(area, start, data.length / size)];
+  const head = [
+    0x32,
+    0x01,
+    0x00,
+    0x00,
+    ...be16(ref),
+    0x00,
+    0x0e,
+    ...be16(4 + data.length),
+    0x05,
+    0x01,
+    0x12,
+    ...addressSpec(area, start, data.length / size),
+  ];
   return Buffer.concat([Buffer.from([...head, 0x00, 0x04, ...be16(data.length * 8)]), data]);
 }
 
@@ -242,7 +297,13 @@ export interface PpiPort extends ByteReader {
  * byte toggles between 0x5C and 0x7C after every SC, for at most `2 * retries` reads, until the station
  * answers this master with an SD2 frame. Returns its payload.
  */
-export async function exchange(port: PpiPort, station: number, localStation: number, retries: number, pdu: Uint8Array): Promise<Buffer> {
+export async function exchange(
+  port: PpiPort,
+  station: number,
+  localStation: number,
+  retries: number,
+  pdu: Uint8Array,
+): Promise<Buffer> {
   const request = encodeSd2(station, localStation, 0x6c, pdu);
   for (let n = retries; ; n--) {
     if (n === 0) break;

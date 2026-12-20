@@ -309,7 +309,10 @@ export const S7_PROTOCOL_ERROR_CODES: ReadonlyMap<number, string> = new Map<numb
   [0xd804, "Illegal cycle time (illegal time base or multiple)"],
   [0xd805, "No more cyclic read jobs can be set up"],
   [0xd806, "The referenced job is in a state in which the requested function cannot be performed"],
-  [0xd807, "Function aborted due to overload, meaning executing the read cycle takes longer than the set scan cycle time"],
+  [
+    0xd807,
+    "Function aborted due to overload, meaning executing the read cycle takes longer than the set scan cycle time",
+  ],
   [0xdc01, "Date and/or time invalid"],
   [0xe201, "CPU is already the master"],
   [0xe202, "Connect and update not possible due to different user program in flash module"],
@@ -332,7 +335,12 @@ export function getProtocolErrorMessage(code: number): string {
 
 const CLIENT_ERRORS = new Map<number, string>([...S7_CLIENT_ERRORS, ...ISOTCP_ERRORS, ...TCP_ERRORS]);
 const SERVER_ERRORS = new Map<number, string>([...S7_SERVER_ERRORS, ...ISOTCP_ERRORS, ...TCP_ERRORS]);
-const ALL_ERRORS = new Map<number, string>([[0, "Success"], ...S7_CLIENT_ERRORS, ...ISOTCP_ERRORS, ...S7_SERVER_ERRORS]);
+const ALL_ERRORS = new Map<number, string>([
+  [0, "Success"],
+  ...S7_CLIENT_ERRORS,
+  ...ISOTCP_ERRORS,
+  ...S7_SERVER_ERRORS,
+]);
 
 /** Text of a Snap7 error code. */
 export function getErrorMessage(errorCode: number): string {

@@ -56,7 +56,12 @@ export const ETHERTYPE_PROFINET = 0x8892;
 const be16 = (n: number): Buffer => Buffer.from([(n >> 8) & 0xff, n & 0xff]);
 
 function tlvBytes(t: Tlv): Buffer {
-  return Buffer.concat([Buffer.from([t.opt, t.subopt]), be16(t.value.length), t.value, t.value.length % 2 === 1 ? Buffer.from([0]) : Buffer.alloc(0)]);
+  return Buffer.concat([
+    Buffer.from([t.opt, t.subopt]),
+    be16(t.value.length),
+    t.value,
+    t.value.length % 2 === 1 ? Buffer.from([0]) : Buffer.alloc(0),
+  ]);
 }
 
 /** The bytes of a DCP frame. */
@@ -64,7 +69,18 @@ export function encodeFrame(f: DcpFrame): Buffer {
   const data = Buffer.concat(f.blocks.map(tlvBytes));
   const xid = Buffer.alloc(4);
   xid.writeUInt32BE(f.xid >>> 0);
-  return Buffer.concat([f.dst, f.src, be16(ETHERTYPE_PROFINET), be16(f.frameId), Buffer.from([f.serviceId, f.serviceType]), xid, be16(f.delay), be16(data.length), data, f.padding]);
+  return Buffer.concat([
+    f.dst,
+    f.src,
+    be16(ETHERTYPE_PROFINET),
+    be16(f.frameId),
+    Buffer.from([f.serviceId, f.serviceType]),
+    xid,
+    be16(f.delay),
+    be16(data.length),
+    data,
+    f.padding,
+  ]);
 }
 
 /** The strict reading of a DCP frame: every length must match and pad bytes must be zero. */
@@ -105,7 +121,8 @@ export function decodeFrame(b: Uint8Array): DcpFrame {
 /** The Identify request pnio-dcp sends to DST (the multicast address for Identify-All). */
 export function encodeIdentifyRequest(dst: Uint8Array, src: Uint8Array, xid: number): Buffer {
   if (dst.length !== 6 || src.length !== 6) throw new RangeError("MAC addresses are 6 bytes");
-  if (!Number.isInteger(xid) || xid < 0 || xid >= 2 ** 32) throw new RangeError("xid must be a 32-bit unsigned integer");
+  if (!Number.isInteger(xid) || xid < 0 || xid >= 2 ** 32)
+    throw new RangeError("xid must be a 32-bit unsigned integer");
   return encodeFrame({
     dst: Buffer.from(dst),
     src: Buffer.from(src),
@@ -122,7 +139,13 @@ export function encodeIdentifyRequest(dst: Uint8Array, src: Uint8Array, xid: num
 /** Read an Identify response strictly. */
 export function decodeIdentifyResponse(b: Uint8Array): DcpFrame {
   const f = decodeFrame(b);
-  if (f.frameId !== 0xfeff || f.serviceId !== 0x05 || f.serviceType !== 0x01 || f.delay !== 0 || f.blocks.some((t) => t.value.length < 2)) {
+  if (
+    f.frameId !== 0xfeff ||
+    f.serviceId !== 0x05 ||
+    f.serviceType !== 0x01 ||
+    f.delay !== 0 ||
+    f.blocks.some((t) => t.value.length < 2)
+  ) {
     throw new RangeError("not a DCP Identify response");
   }
   return f;
@@ -154,7 +177,14 @@ function utf8Field(b: Buffer, what: string): Buffer {
 
 /** The device fields of an Identify response, as bytes; a later block replaces an earlier one. */
 export function rawDeviceOf(f: DcpFrame): RawDevice {
-  const d: RawDevice = { name: Buffer.alloc(0), ip: Buffer.alloc(0), mac: f.src, netmask: Buffer.alloc(0), gateway: Buffer.alloc(0), family: Buffer.alloc(0) };
+  const d: RawDevice = {
+    name: Buffer.alloc(0),
+    ip: Buffer.alloc(0),
+    mac: f.src,
+    netmask: Buffer.alloc(0),
+    gateway: Buffer.alloc(0),
+    family: Buffer.alloc(0),
+  };
   for (const t of f.blocks) {
     const v = t.value.subarray(2);
     if (t.opt === 2 && t.subopt === 2) d.name = utf8Field(v, "name of station");
@@ -178,7 +208,8 @@ export function macText(mac: Uint8Array): string {
 /** Parse `00:1b:1b:12:34:56` (or with `-`). */
 export function parseMac(text: string): Buffer {
   const parts = text.split(/[:-]/);
-  if (parts.length !== 6 || parts.some((p) => !/^[0-9a-fA-F]{2}$/.test(p))) throw new RangeError(`invalid MAC address '${text}'`);
+  if (parts.length !== 6 || parts.some((p) => !/^[0-9a-fA-F]{2}$/.test(p)))
+    throw new RangeError(`invalid MAC address '${text}'`);
   return Buffer.from(parts.map((p) => Number.parseInt(p, 16)));
 }
 
@@ -205,7 +236,12 @@ export interface RawLink {
 }
 
 /** Send an Identify request to DST and collect the answers for TIMEOUT milliseconds. */
-async function identifyFrames(link: RawLink, dst: Uint8Array, timeoutMs: number, stopAfterFirst: boolean): Promise<Device[]> {
+async function identifyFrames(
+  link: RawLink,
+  dst: Uint8Array,
+  timeoutMs: number,
+  stopAfterFirst: boolean,
+): Promise<Device[]> {
   const xid = randomInt(0, 2 ** 32);
   const devices: Device[] = [];
   return new Promise<Device[]>((resolve, reject) => {

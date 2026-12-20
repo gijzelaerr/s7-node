@@ -29,7 +29,8 @@ export function parseSubnetId(subnet: number | string): [number, number] {
 /** The target's address on its subnet: an MPI/PROFIBUS address (0-127), an IPv4 address or raw bytes (1-16). */
 export function routingAddress(address: number | string | Uint8Array): Buffer {
   if (typeof address === "number") {
-    if (!Number.isInteger(address) || address < 0 || address > 127) throw new RangeError(`MPI/PROFIBUS address must be 0-127, got ${address}`);
+    if (!Number.isInteger(address) || address < 0 || address > 127)
+      throw new RangeError(`MPI/PROFIBUS address must be 0-127, got ${address}`);
     return Buffer.from([address]);
   }
   if (typeof address === "string") {
@@ -52,8 +53,14 @@ export interface RoutingTarget {
 
 function validTarget(t: RoutingTarget): boolean {
   return (
-    t.subnetFirst >= 0 && t.subnetFirst < 65536 && t.subnetSecond >= 0 && t.subnetSecond < 65536 &&
-    t.address.length >= 1 && t.address.length <= ROUTING_ADDRESS_FIELD && t.tsap >= 0 && t.tsap < 65536
+    t.subnetFirst >= 0 &&
+    t.subnetFirst < 65536 &&
+    t.subnetSecond >= 0 &&
+    t.subnetSecond < 65536 &&
+    t.address.length >= 1 &&
+    t.address.length <= ROUTING_ADDRESS_FIELD &&
+    t.tsap >= 0 &&
+    t.tsap < 65536
   );
 }
 
@@ -75,9 +82,15 @@ export function buildRoutingTsaps(localTsap: number, target: RoutingTarget): [Bu
 /** Read a routed called TSAP back; the padding after the address must be zeros. */
 export function decodeCalledTsap(bytes: Uint8Array): RoutingTarget | undefined {
   const b = Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  if (b.length !== ROUTING_TSAP_LENGTH || b[0] !== 1 || b[1] !== 6 || b[3] !== 2 || b[6] !== 0 || b[7] !== 0) return undefined;
+  if (b.length !== ROUTING_TSAP_LENGTH || b[0] !== 1 || b[1] !== 6 || b[3] !== 2 || b[6] !== 0 || b[7] !== 0)
+    return undefined;
   const n = b[2];
   if (n < 1 || n > ROUTING_ADDRESS_FIELD) return undefined;
   for (let i = 10 + n; i < 26; i++) if (b[i] !== 0) return undefined;
-  return { subnetFirst: b.readUInt16BE(4), subnetSecond: b.readUInt16BE(8), address: Buffer.from(b.subarray(10, 10 + n)), tsap: b.readUInt16BE(26) };
+  return {
+    subnetFirst: b.readUInt16BE(4),
+    subnetSecond: b.readUInt16BE(8),
+    address: Buffer.from(b.subarray(10, 10 + n)),
+    tsap: b.readUInt16BE(26),
+  };
 }

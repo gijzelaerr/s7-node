@@ -60,7 +60,7 @@ export function decodeVm(a: VmAddress, data: Uint8Array): number {
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   switch (a.wordLen) {
     case WordLen.Bit:
-      return (data[0] >> a.start % 8) & 1;
+      return (data[0] >> (a.start % 8)) & 1;
     case WordLen.Word:
       return view.getInt16(0, false);
     case WordLen.DWord:
@@ -78,7 +78,7 @@ export function encodeVm(a: VmAddress, value: number, current = 0): Buffer {
   const out = Buffer.alloc(vmAccess(a)[1]);
   switch (a.wordLen) {
     case WordLen.Bit: {
-      const mask = 1 << a.start % 8;
+      const mask = 1 << (a.start % 8);
       out[0] = value > 0 ? current | mask : current & ~mask & 0xff;
       return out;
     }
@@ -98,5 +98,6 @@ export function encodeVm(a: VmAddress, value: number, current = 0): Buffer {
 }
 
 function checkRange(value: number, min: number, max: number): void {
-  if (!Number.isInteger(value) || value < min || value > max) throw new RangeError(`value ${value} out of range ${min}..${max}`);
+  if (!Number.isInteger(value) || value < min || value > max)
+    throw new RangeError(`value ${value} out of range ${min}..${max}`);
 }

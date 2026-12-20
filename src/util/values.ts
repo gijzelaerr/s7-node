@@ -26,13 +26,16 @@ export function daysInMonth(year: number, month: number): number {
 
 /** Throw a RangeError unless the fields form a valid date and time, as Python's datetime() does. */
 export function checkDateTime(t: S7DateTime): void {
-  if (!(Number.isInteger(t.year) && t.year >= 1 && t.year <= 9999)) throw new RangeError(`year ${t.year} is out of range`);
+  if (!(Number.isInteger(t.year) && t.year >= 1 && t.year <= 9999))
+    throw new RangeError(`year ${t.year} is out of range`);
   if (!(Number.isInteger(t.month) && t.month >= 1 && t.month <= 12)) throw new RangeError("month must be in 1..12");
-  if (!(Number.isInteger(t.day) && t.day >= 1 && t.day <= daysInMonth(t.year, t.month))) throw new RangeError("day is out of range for month");
+  if (!(Number.isInteger(t.day) && t.day >= 1 && t.day <= daysInMonth(t.year, t.month)))
+    throw new RangeError("day is out of range for month");
   if (!(Number.isInteger(t.hour) && t.hour >= 0 && t.hour <= 23)) throw new RangeError("hour must be in 0..23");
   if (!(Number.isInteger(t.minute) && t.minute >= 0 && t.minute <= 59)) throw new RangeError("minute must be in 0..59");
   if (!(Number.isInteger(t.second) && t.second >= 0 && t.second <= 59)) throw new RangeError("second must be in 0..59");
-  if (!(Number.isInteger(t.nanosecond) && t.nanosecond >= 0 && t.nanosecond <= 999999999)) throw new RangeError("nanosecond must be in 0..999999999");
+  if (!(Number.isInteger(t.nanosecond) && t.nanosecond >= 0 && t.nanosecond <= 999999999))
+    throw new RangeError("nanosecond must be in 0..999999999");
 }
 
 /** Days from 0001-01-01 to a date (proleptic Gregorian), as Python's date.toordinal() - 1. */
@@ -76,7 +79,7 @@ const NS_PER_DAY = 86_400_000_000_000n;
 /** Nanoseconds since 1970-01-01T00:00:00 of a date and time (no time zone). */
 export function toEpochNanoseconds(t: S7DateTime): bigint {
   const days = BigInt(daysFromCivil(t.year, t.month, t.day) - EPOCH_DAYS);
-  return days * NS_PER_DAY + BigInt(((t.hour * 60 + t.minute) * 60 + t.second)) * 1_000_000_000n + BigInt(t.nanosecond);
+  return days * NS_PER_DAY + BigInt((t.hour * 60 + t.minute) * 60 + t.second) * 1_000_000_000n + BigInt(t.nanosecond);
 }
 
 /** The date and time a number of nanoseconds after 1970-01-01T00:00:00. */

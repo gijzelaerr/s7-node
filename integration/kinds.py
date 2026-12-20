@@ -28,7 +28,7 @@ def main() -> int:
         wanted = set(args.kinds.split(","))
         cases = [c for c in cases if c["kind"] in wanted]
     lines = "".join(c["request"] + "\n" for c in cases)
-    out = subprocess.run(command, input=lines, capture_output=True, text=True, encoding="utf-8")
+    out = subprocess.run(command, check=False, input=lines, capture_output=True, text=True, encoding="utf-8")
     answers = out.stdout.splitlines()
     if len(answers) != len(cases):
         print(out.stderr[-3000:], file=sys.stderr)
@@ -44,7 +44,9 @@ def main() -> int:
         if answer == want:
             passed[case["kind"]] += 1
         else:
-            failures[case["kind"]].append(f"    {case['id']}: {case['request'][:160]}\n      want {want[:200]}\n      got  {answer[:200]}")
+            failures[case["kind"]].append(
+                f"    {case['id']}: {case['request'][:160]}\n      want {want[:200]}\n      got  {answer[:200]}"
+            )
     for kind in sorted(total):
         mark = "ok  " if passed[kind] == total[kind] else "FAIL"
         print(f"{mark} {kind:22} {passed[kind]}/{total[kind]}")

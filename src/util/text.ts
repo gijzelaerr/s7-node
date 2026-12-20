@@ -27,7 +27,8 @@ export function encodeText(text: string, encoding: string = "latin-1"): Buffer {
   const out = Buffer.alloc(text.length);
   for (let i = 0; i < text.length; i++) {
     const code = text.charCodeAt(i);
-    if (code > limit) throw new RangeError(`'${e}' codec can't encode character U+${code.toString(16).toUpperCase().padStart(4, "0")}`);
+    if (code > limit)
+      throw new RangeError(`'${e}' codec can't encode character U+${code.toString(16).toUpperCase().padStart(4, "0")}`);
     out[i] = code;
   }
   return out;
@@ -64,7 +65,8 @@ export function decodeUtf16be(data: Uint8Array): string {
     const u = units[i];
     if (u >= 0xd800 && u <= 0xdbff) {
       const next = units[i + 1];
-      if (next === undefined || next < 0xdc00 || next > 0xdfff) throw new RangeError("lone high surrogate in UTF-16BE data");
+      if (next === undefined || next < 0xdc00 || next > 0xdfff)
+        throw new RangeError("lone high surrogate in UTF-16BE data");
       i++;
     } else if (u >= 0xdc00 && u <= 0xdfff) {
       throw new RangeError("lone low surrogate in UTF-16BE data");

@@ -2,7 +2,14 @@
 
 import { decodeVm, encodeVm, parseAddress, renderAddress, vmAccess } from "../logo/address.js";
 import { WordLen } from "../types.js";
-import { decodeAck, decodeBsend, decodeUsend, initialRecvState, recvLoop, type PartnerFrame } from "../partner/frames.js";
+import {
+  decodeAck,
+  decodeBsend,
+  decodeUsend,
+  initialRecvState,
+  recvLoop,
+  type PartnerFrame,
+} from "../partner/frames.js";
 import {
   PPIArea,
   StreamReader,
@@ -24,7 +31,12 @@ import { type Answer, REJECT, bytesHex, fromHex, nat, toHex, utf8 } from "./util
 
 const verdict = (fields: string[]): Answer => ["accept", ...fields].join(" ").trimEnd();
 
-const KIND_NAMES: Record<number, string> = { [WordLen.Bit]: "bit", [WordLen.Byte]: "byte", [WordLen.Word]: "word", [WordLen.DWord]: "dword" };
+const KIND_NAMES: Record<number, string> = {
+  [WordLen.Bit]: "bit",
+  [WordLen.Byte]: "byte",
+  [WordLen.Word]: "word",
+  [WordLen.DWord]: "dword",
+};
 
 function ppiFields(f: PpiFrame): string[] {
   if (f.kind === "sc") return ["sc", "-", "-", "-", "-"];
@@ -40,7 +52,18 @@ class RecordingPort extends StreamReader {
   }
 }
 
-const PPI_AREAS: Record<string, PPIArea> = { s: PPIArea.S, sm: PPIArea.SM, ai: PPIArea.AI, aq: PPIArea.AQ, i: PPIArea.I, q: PPIArea.Q, m: PPIArea.M, v: PPIArea.V, c: PPIArea.C, t: PPIArea.T };
+const PPI_AREAS: Record<string, PPIArea> = {
+  s: PPIArea.S,
+  sm: PPIArea.SM,
+  ai: PPIArea.AI,
+  aq: PPIArea.AQ,
+  i: PPIArea.I,
+  q: PPIArea.Q,
+  m: PPIArea.M,
+  v: PPIArea.V,
+  c: PPIArea.C,
+  t: PPIArea.T,
+};
 
 /** Lean's String.toInt?. */
 const leanInt = (t: string): bigint | undefined => (/^-?[0-9]+$/.test(t) ? BigInt(t) : undefined);
@@ -57,7 +80,14 @@ export async function answerExtras(parts: string[]): Promise<Answer | undefined>
       const a = parseAddress(address);
       const [offset, size] = vmAccess(a);
       const value = data.length === size ? String(decodeVm(a, data)) : "-";
-      return verdict([KIND_NAMES[a.wordLen], String(a.start), String(offset), String(size), toHex(Buffer.from(renderAddress(a), "utf8")), value]);
+      return verdict([
+        KIND_NAMES[a.wordLen],
+        String(a.start),
+        String(offset),
+        String(size),
+        toHex(Buffer.from(renderAddress(a), "utf8")),
+        value,
+      ]);
     }
     case "logowrite": {
       if (parts.length !== 4) return REJECT;
@@ -78,7 +108,15 @@ export async function answerExtras(parts: string[]): Promise<Answer | undefined>
       if (parts.length !== 2 || data === undefined) return REJECT;
       const u = decodeBsend(data);
       if (u === undefined) return REJECT;
-      return verdict([String(u.pduRef), String(u.sequence), String(u.duRef), u.last ? "1" : "0", String(u.rId), u.blockLength === undefined ? "-" : String(u.blockLength), toHex(u.payload)]);
+      return verdict([
+        String(u.pduRef),
+        String(u.sequence),
+        String(u.duRef),
+        u.last ? "1" : "0",
+        String(u.rId),
+        u.blockLength === undefined ? "-" : String(u.blockLength),
+        toHex(u.payload),
+      ]);
     }
     case "partnerack": {
       const data = fromHex(parts[1]);
@@ -140,7 +178,14 @@ export async function answerExtras(parts: string[]): Promise<Answer | undefined>
       const data = fromHex(parts[5]);
       const [d, s, c] = [nat(parts[2]), nat(parts[3]), nat(parts[4])];
       if (data === undefined || d === undefined || s === undefined || c === undefined) return REJECT;
-      const out = parts[1] === "sd1" ? encodeSd1(d, s, c) : parts[1] === "sd2" ? encodeSd2(d, s, c, data) : parts[1] === "sd3" ? encodeSd3(d, s, c, data) : undefined;
+      const out =
+        parts[1] === "sd1"
+          ? encodeSd1(d, s, c)
+          : parts[1] === "sd2"
+            ? encodeSd2(d, s, c, data)
+            : parts[1] === "sd3"
+              ? encodeSd3(d, s, c, data)
+              : undefined;
       return out === undefined ? REJECT : verdict([bytesHex(out)]);
     }
     case "ppiexchange": {
@@ -148,7 +193,8 @@ export async function answerExtras(parts: string[]): Promise<Answer | undefined>
       const [st, lo, r] = [nat(parts[1]), nat(parts[2]), nat(parts[3])];
       const pdu = fromHex(parts[4]);
       const stream = fromHex(parts[5]);
-      if (st === undefined || lo === undefined || r === undefined || pdu === undefined || stream === undefined) return REJECT;
+      if (st === undefined || lo === undefined || r === undefined || pdu === undefined || stream === undefined)
+        return REJECT;
       const port = new RecordingPort(stream);
       let res: string;
       try {
@@ -210,7 +256,12 @@ export async function answerExtras(parts: string[]): Promise<Answer | undefined>
         items.push({ area, dbNumber: db, byteOffset: offset, bitOffset: bit, byteLength: length, index: n });
       }
       const packets = packetize(mergeItems(sortItems(items), g, m), pdu, Math.max(k, 1));
-      if (k === 0) return verdict(packetize(mergeItems(sortItems(items), g, m), pdu, Number.MAX_SAFE_INTEGER).flatMap((p) => p.blocks.map((b) => [b])).map(showPacket));
+      if (k === 0)
+        return verdict(
+          packetize(mergeItems(sortItems(items), g, m), pdu, Number.MAX_SAFE_INTEGER)
+            .flatMap((p) => p.blocks.map((b) => [b]))
+            .map(showPacket),
+        );
       return verdict(packets.map((p) => showPacket(p.blocks)));
     }
     case "diagbuf": {
@@ -222,7 +273,9 @@ export async function answerExtras(parts: string[]): Promise<Answer | undefined>
       if (body.length !== len * count || len !== 20) return REJECT;
       const out: string[] = [];
       for (let at = 0; at < body.length; at += 20) {
-        out.push(`${body.readUInt16BE(at)}:${toHex(body.subarray(at + 2, at + 12))}:${toHex(body.subarray(at + 12, at + 20))}`);
+        out.push(
+          `${body.readUInt16BE(at)}:${toHex(body.subarray(at + 2, at + 12))}:${toHex(body.subarray(at + 12, at + 20))}`,
+        );
       }
       return verdict(out);
     }
@@ -253,6 +306,10 @@ export async function answerExtras(parts: string[]): Promise<Answer | undefined>
   }
 }
 
-function showPacket(blocks: { area: number; dbNumber: number; startOffset: number; byteLength: number; items: ReadItem[] }[]): string {
-  return blocks.map((b) => `${b.area}.${b.dbNumber}.${b.startOffset}.${b.byteLength}.${b.items.map((i) => i.index).join("+")}`).join("/");
+function showPacket(
+  blocks: { area: number; dbNumber: number; startOffset: number; byteLength: number; items: ReadItem[] }[],
+): string {
+  return blocks
+    .map((b) => `${b.area}.${b.dbNumber}.${b.startOffset}.${b.byteLength}.${b.items.map((i) => i.index).join("+")}`)
+    .join("/");
 }

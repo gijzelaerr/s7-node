@@ -40,7 +40,12 @@ export interface ReadPacket {
 /** Sort by area, DB, offset, bit, then longer first (a stable sort). */
 export function sortItems(items: ReadItem[]): ReadItem[] {
   return [...items].sort(
-    (a, b) => a.area - b.area || a.dbNumber - b.dbNumber || a.byteOffset - b.byteOffset || a.bitOffset - b.bitOffset || b.byteLength - a.byteLength,
+    (a, b) =>
+      a.area - b.area ||
+      a.dbNumber - b.dbNumber ||
+      a.byteOffset - b.byteOffset ||
+      a.bitOffset - b.bitOffset ||
+      b.byteLength - a.byteLength,
   );
 }
 
@@ -49,7 +54,13 @@ export function mergeItems(sortedItems: ReadItem[], maxGap = 5, maxBlockSize = 4
   if (sortedItems.length === 0) return [];
   const blocks: ReadBlock[] = [];
   const first = sortedItems[0];
-  let block: ReadBlock = { area: first.area, dbNumber: first.dbNumber, startOffset: first.byteOffset, byteLength: first.byteLength, items: [first] };
+  let block: ReadBlock = {
+    area: first.area,
+    dbNumber: first.dbNumber,
+    startOffset: first.byteOffset,
+    byteLength: first.byteLength,
+    items: [first],
+  };
   for (const item of sortedItems.slice(1)) {
     const blockEnd = block.startOffset + block.byteLength;
     const itemEnd = item.byteOffset + item.byteLength;
@@ -61,7 +72,13 @@ export function mergeItems(sortedItems: ReadItem[], maxGap = 5, maxBlockSize = 4
       block.items.push(item);
     } else {
       blocks.push(block);
-      block = { area: item.area, dbNumber: item.dbNumber, startOffset: item.byteOffset, byteLength: item.byteLength, items: [item] };
+      block = {
+        area: item.area,
+        dbNumber: item.dbNumber,
+        startOffset: item.byteOffset,
+        byteLength: item.byteLength,
+        items: [item],
+      };
     }
   }
   blocks.push(block);
@@ -91,7 +108,8 @@ export function splitBlock(block: ReadBlock, maxBlockSize: number): ReadBlock[] 
       end = newEnd;
     }
   }
-  if (items.length > 0) out.push({ area: block.area, dbNumber: block.dbNumber, startOffset: start, byteLength: end - start, items });
+  if (items.length > 0)
+    out.push({ area: block.area, dbNumber: block.dbNumber, startOffset: start, byteLength: end - start, items });
   return out;
 }
 
@@ -125,8 +143,16 @@ export function packetize(blocks: ReadBlock[], pduSize: number, maxItems = MAX_I
 }
 
 /** The whole plan for a list of items, as `_read_multi_vars_optimized` builds it. */
-export function planReads(items: ReadItem[], pduSize: number, options: { maxGap?: number; maxBlockSize?: number; maxItems?: number } = {}): ReadPacket[] {
-  return packetize(mergeItems(sortItems(items), options.maxGap ?? 5, options.maxBlockSize ?? 462), pduSize, options.maxItems ?? MAX_ITEMS_PER_PDU);
+export function planReads(
+  items: ReadItem[],
+  pduSize: number,
+  options: { maxGap?: number; maxBlockSize?: number; maxItems?: number } = {},
+): ReadPacket[] {
+  return packetize(
+    mergeItems(sortItems(items), options.maxGap ?? 5, options.maxBlockSize ?? 462),
+    pduSize,
+    options.maxItems ?? MAX_ITEMS_PER_PDU,
+  );
 }
 
 /** Each item's bytes, cut out of its block's buffer, indexed by `ReadItem.index`. */

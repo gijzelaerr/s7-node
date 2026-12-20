@@ -64,7 +64,7 @@ function decodeSigned(k: number, b: number[]): bigint | undefined {
 }
 
 const unbcd = (b: number): number | undefined => (b >> 4 <= 9 && (b & 15) <= 9 ? (b >> 4) * 10 + (b & 15) : undefined);
-const bcd = (n: number): number => ((Math.floor(n / 10) * 16 + (n % 10)) & 0xff);
+const bcd = (n: number): number => (Math.floor(n / 10) * 16 + (n % 10)) & 0xff;
 
 const isLeap = (y: number): boolean => y % 4 === 0 && (y % 100 !== 0 || y % 400 === 0);
 function daysInMonth(y: number, m: number): number {
@@ -91,7 +91,16 @@ export function decodeDt(b: number[]): number[] | undefined {
 
 function encodeDt(f: number[]): number[] {
   const [y, mo, d, h, mi, s, ms, wd] = f;
-  return [bcd(y >= 2000 ? y - 2000 : y - 1900), bcd(mo), bcd(d), bcd(h), bcd(mi), bcd(s), bcd(Math.floor(ms / 10)), ((ms % 10) * 16 + wd) & 0xff];
+  return [
+    bcd(y >= 2000 ? y - 2000 : y - 1900),
+    bcd(mo),
+    bcd(d),
+    bcd(h),
+    bcd(mi),
+    bcd(s),
+    bcd(Math.floor(ms / 10)),
+    ((ms % 10) * 16 + wd) & 0xff,
+  ];
 }
 
 const DTL_END = [4, 11, 23, 47, 16, 854775807];
@@ -99,7 +108,8 @@ const DTL_END = [4, 11, 23, 47, 16, 854775807];
 /** DTL fields: year, month, day, weekday, hour, minute, second, nanosecond. */
 function dtlValid(f: number[]): boolean {
   const [y, mo, d, wd, h, mi, s, ns] = f;
-  if (!(y >= 1970 && y <= 2262 && validDate(y, mo, d) && wd >= 1 && wd <= 7 && h < 24 && mi < 60 && s < 60 && ns < 1e9)) return false;
+  if (!(y >= 1970 && y <= 2262 && validDate(y, mo, d) && wd >= 1 && wd <= 7 && h < 24 && mi < 60 && s < 60 && ns < 1e9))
+    return false;
   if (y < 2262) return true;
   const key = [mo, d, h, mi, s, ns];
   for (let i = 0; i < key.length; i++) {
@@ -131,7 +141,10 @@ export function decodeS5Time(b: number[]): bigint | undefined {
 function encodeS5Time(ms: bigint): number[] {
   const base = ms / 10n <= 999n ? 0 : ms / 100n <= 999n ? 1 : ms / 1000n <= 999n ? 2 : 3;
   const count = ms / BigInt(S5_BASE[base]);
-  return [Number((BigInt(base * 16) + count / 100n) % 256n), Number((((count / 10n) % 10n) * 16n + (count % 10n)) % 256n)];
+  return [
+    Number((BigInt(base * 16) + count / 100n) % 256n),
+    Number((((count / 10n) % 10n) * 16n + (count % 10n)) % 256n),
+  ];
 }
 
 export const DATE_MAX_DAYS = 65378n;
@@ -292,8 +305,14 @@ function wstrCodec(n: number): Codec {
       return us.every(notSurrogate) ? { k: "wchars", v: us } : undefined;
     },
     encode: (s) => {
-      if (s.k !== "wchars" || !(s.v.length <= n && n <= 16382 && s.v.every((u) => u < 65536 && notSurrogate(u)))) return undefined;
-      return [...beN(2, BigInt(n)), ...beN(2, BigInt(s.v.length)), ...s.v.flatMap((u) => [u >> 8, u & 0xff]), ...new Array<number>(2 * (n - s.v.length)).fill(0)];
+      if (s.k !== "wchars" || !(s.v.length <= n && n <= 16382 && s.v.every((u) => u < 65536 && notSurrogate(u))))
+        return undefined;
+      return [
+        ...beN(2, BigInt(n)),
+        ...beN(2, BigInt(s.v.length)),
+        ...s.v.flatMap((u) => [u >> 8, u & 0xff]),
+        ...new Array<number>(2 * (n - s.v.length)).fill(0),
+      ];
     },
   };
 }
@@ -388,7 +407,13 @@ export function decodeTag(datatype: string, count: number, bit: number, bytes: n
 }
 
 /** `encodeTag`: the bytes to write over CURRENT. */
-export function encodeTag(datatype: string, count: number, bit: number, current: number[], values: Scalar[]): number[] | undefined {
+export function encodeTag(
+  datatype: string,
+  count: number,
+  bit: number,
+  current: number[],
+  values: Scalar[],
+): number[] | undefined {
   const l = layout(datatype);
   if (l === undefined) return undefined;
   if (l === "bits") {
@@ -414,7 +439,8 @@ const leanInt = (t: string): bigint | undefined => (/^-?[0-9]+$/.test(t) ? BigIn
 
 /** `parseScalar` of DecodeMain.lean. */
 export function parseScalar(datatype: string, text: string): Scalar | undefined {
-  if (datatype === "BOOL") return text === "0" ? { k: "bool", v: false } : text === "1" ? { k: "bool", v: true } : undefined;
+  if (datatype === "BOOL")
+    return text === "0" ? { k: "bool", v: false } : text === "1" ? { k: "bool", v: true } : undefined;
   const hex = (): number[] | undefined => {
     if (text === "-") return [];
     if (text.length % 2 !== 0 || !/^[0-9a-fA-F]*$/.test(text)) return undefined;

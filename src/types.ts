@@ -111,6 +111,8 @@ export interface BlocksList {
 /** Block metadata (Snap7 TS7BlockInfo). Dates and texts are the raw bytes. */
 export interface BlockInfo {
   BlkType: number;
+  /** The sub block type byte (not in snap7's TS7BlockInfo; s7-cli's `blocks info` prints it). */
+  SubBlkType?: number;
   BlkNumber: number;
   BlkLang: number;
   BlkFlags: number;

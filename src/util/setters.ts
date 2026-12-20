@@ -23,8 +23,10 @@ function view(buffer: Uint8Array): Buffer {
 }
 
 function int(value: number | bigint | boolean, min: number, max: number, what: string): number {
-  const n = typeof value === "bigint" ? Number(value) : typeof value === "boolean" ? (value ? 1 : 0) : Math.trunc(value);
-  if (!Number.isFinite(n) || n < min || n > max) throw new RangeError(`${what} requires ${min} <= number <= ${max}, got ${String(value)}`);
+  const n =
+    typeof value === "bigint" ? Number(value) : typeof value === "boolean" ? (value ? 1 : 0) : Math.trunc(value);
+  if (!Number.isFinite(n) || n < min || n > max)
+    throw new RangeError(`${what} requires ${min} <= number <= ${max}, got ${String(value)}`);
   return n;
 }
 
@@ -41,7 +43,8 @@ function asDateTime(value: S7DateTime | Date): S7DateTime {
 export function setBool(buffer: Uint8Array, byteIndex: number, boolIndex: number, value: boolean | number): Uint8Array {
   checkSpace(buffer, byteIndex, 1);
   checkBitIndex(boolIndex);
-  if (value !== true && value !== false && value !== 0 && value !== 1) throw new TypeError(`Value value:${String(value)} is not a boolean expression.`);
+  if (value !== true && value !== false && value !== 0 && value !== 1)
+    throw new TypeError(`Value value:${String(value)} is not a boolean expression.`);
   const mask = 1 << boolIndex;
   buffer[byteIndex] = value ? buffer[byteIndex] | mask : buffer[byteIndex] & ~mask;
   return buffer;
@@ -76,22 +79,36 @@ export function setReal(buffer: Uint8Array, byteIndex: number, value: number): U
 }
 
 /** A fixed-length string padded with spaces. */
-export function setFstring(buffer: Uint8Array, byteIndex: number, value: string, maxLength: number, encoding = "latin-1"): Uint8Array {
+export function setFstring(
+  buffer: Uint8Array,
+  byteIndex: number,
+  value: string,
+  maxLength: number,
+  encoding = "latin-1",
+): Uint8Array {
   checkSpace(buffer, byteIndex, maxLength);
   const encoded = encodeText(value, encoding);
-  if (encoded.length > maxLength) throw new RangeError(`encoded byte size ${encoded.length} > max_length ${maxLength} ${value}`);
+  if (encoded.length > maxLength)
+    throw new RangeError(`encoded byte size ${encoded.length} > max_length ${maxLength} ${value}`);
   buffer.set(encoded, byteIndex);
   buffer.fill(0x20, byteIndex + encoded.length, byteIndex + maxLength);
   return buffer;
 }
 
 /** An S7 STRING of at most maxSize (<= 254) characters; the rest of the allocation is filled with spaces. */
-export function setString(buffer: Uint8Array, byteIndex: number, value: string, maxSize = 254, encoding = "latin-1"): Uint8Array {
+export function setString(
+  buffer: Uint8Array,
+  byteIndex: number,
+  value: string,
+  maxSize = 254,
+  encoding = "latin-1",
+): Uint8Array {
   checkSpace(buffer, byteIndex, 2 + maxSize);
   if (typeof value !== "string") throw new TypeError(`Value value:${String(value)} is not from Type string`);
   if (maxSize > 254) throw new RangeError(`max_size: ${maxSize} > max. allowed 254 chars`);
   const encoded = encodeText(value, encoding);
-  if (encoded.length > maxSize) throw new RangeError(`encoded byte size ${encoded.length} > max_size ${maxSize} ${value}`);
+  if (encoded.length > maxSize)
+    throw new RangeError(`encoded byte size ${encoded.length} > max_size ${maxSize} ${value}`);
   buffer[byteIndex] = maxSize;
   buffer[byteIndex + 1] = encoded.length;
   buffer.set(encoded, byteIndex + 2);
@@ -122,7 +139,9 @@ export function setS5time(buffer: Uint8Array, byteIndex: number, value: number |
   if (typeof value === "string") {
     const m = /^(\d+):([0-5]\d):([0-5]\d)(?:\.(\d{1,6}))?$/.exec(value.trim());
     if (m === null) throw new RangeError(`S5TIME string must look like 'H:MM:SS[.ffffff]', got '${value}'`);
-    ms = ((Number(m[1]) * 60 + Number(m[2])) * 60 + Number(m[3])) * 1000 + Math.floor(Number((m[4] ?? "0").padEnd(6, "0")) / 1000);
+    ms =
+      ((Number(m[1]) * 60 + Number(m[2])) * 60 + Number(m[3])) * 1000 +
+      Math.floor(Number((m[4] ?? "0").padEnd(6, "0")) / 1000);
   } else if (typeof value === "number" && Number.isFinite(value)) {
     ms = Math.floor(value);
   } else {
@@ -136,7 +155,7 @@ export function setS5time(buffer: Uint8Array, byteIndex: number, value: number |
     count = Math.floor(ms / base);
     if (count <= 999) break;
   }
-  const bcd = (Math.floor(count / 100) << 8) | ((Math.floor(count / 10) % 10) << 4) | count % 10;
+  const bcd = (Math.floor(count / 100) << 8) | ((Math.floor(count / 10) % 10) << 4) | (count % 10);
   view(buffer).writeUInt16BE((baseCode << 12) | bcd, byteIndex);
   return buffer;
 }
@@ -149,11 +168,15 @@ export function setTime(buffer: Uint8Array, byteIndex: number, value: number | s
     const m = /^(-?)(\d{1,2}):(2[0-3]|1?\d):([1-5]?\d):([1-5]?\d).(\d{1,3})$/.exec(value);
     if (m === null) throw new RangeError("time value out of range, please check the value interval");
     const sign = m[1] ? -1 : 1;
-    ms = sign * ((((Number(m[2]) * 24 + Number(m[3])) * 60 + Number(m[4])) * 60 + Number(m[5])) * 1000 + Number(m[6].padEnd(3, "0")));
+    ms =
+      sign *
+      ((((Number(m[2]) * 24 + Number(m[3])) * 60 + Number(m[4])) * 60 + Number(m[5])) * 1000 +
+        Number(m[6].padEnd(3, "0")));
   } else {
     ms = Math.trunc(value);
   }
-  if (!(ms >= -(2 ** 31) && ms < 2 ** 31)) throw new RangeError("time value out of range, please check the value interval");
+  if (!(ms >= -(2 ** 31) && ms < 2 ** 31))
+    throw new RangeError("time value out of range, please check the value interval");
   view(buffer).writeInt32BE(ms, byteIndex);
   return buffer;
 }
@@ -188,19 +211,25 @@ export function setChar(buffer: Uint8Array, byteIndex: number, value: string): U
   const points = Array.from(value);
   if (points.length !== 1) throw new RangeError(`size chr_ : ${value} must be one character`);
   const code = points[0].codePointAt(0) ?? 0;
-  if (code > 255) throw new RangeError(`chr_ : ${value} contains ascii value > 255, which is not compatible with PLC Type CHAR.`);
+  if (code > 255)
+    throw new RangeError(`chr_ : ${value} contains ascii value > 255, which is not compatible with PLC Type CHAR.`);
   buffer[byteIndex] = code;
   return buffer;
 }
 
 /** A DATE (1990-01-01 .. 2168-12-31) from year, month and day, or from a Date read in UTC. */
-export function setDate(buffer: Uint8Array, byteIndex: number, value: { year: number; month: number; day: number } | Date): Uint8Array {
+export function setDate(
+  buffer: Uint8Array,
+  byteIndex: number,
+  value: { year: number; month: number; day: number } | Date,
+): Uint8Array {
   checkSpace(buffer, byteIndex, 2);
   const d = value instanceof Date ? fromDate(value) : value;
   checkDateTime({ year: d.year, month: d.month, day: d.day, hour: 0, minute: 0, second: 0, nanosecond: 0 });
   const days = daysFromCivil(d.year, d.month, d.day) - daysFromCivil(1990, 1, 1);
   if (days < 0) throw new RangeError("date is lower than specification allows.");
-  if (daysFromCivil(d.year, d.month, d.day) > daysFromCivil(2168, 12, 31)) throw new RangeError("date is higher than specification allows.");
+  if (daysFromCivil(d.year, d.month, d.day) > daysFromCivil(2168, 12, 31))
+    throw new RangeError("date is higher than specification allows.");
   view(buffer).writeUInt16BE(days, byteIndex);
   return buffer;
 }
@@ -211,7 +240,10 @@ export function setWchar(buffer: Uint8Array, byteIndex: number, value: string): 
   const points = Array.from(value);
   if (points.length !== 1) throw new RangeError(`Expected single character, got length ${points.length}`);
   const code = points[0].codePointAt(0) ?? 0;
-  if (code > 0xffff) throw new RangeError(`Character U+${code.toString(16).toUpperCase()} is outside the Basic Multilingual Plane and does not fit in a wchar`);
+  if (code > 0xffff)
+    throw new RangeError(
+      `Character U+${code.toString(16).toUpperCase()} is outside the Basic Multilingual Plane and does not fit in a wchar`,
+    );
   buffer.set(encodeUtf16be(value), byteIndex);
   return buffer;
 }
@@ -240,7 +272,8 @@ export function setWstring(buffer: Uint8Array, byteIndex: number, value: string,
 export function setTod(buffer: Uint8Array, byteIndex: number, ms: number): Uint8Array {
   checkSpace(buffer, byteIndex, 4);
   const value = Math.floor(ms);
-  if (!(value >= 0 && value < 86_400_000)) throw new RangeError("TIME_OF_DAY must be between 00:00:00.000 and 23:59:59.999");
+  if (!(value >= 0 && value < 86_400_000))
+    throw new RangeError("TIME_OF_DAY must be between 00:00:00.000 and 23:59:59.999");
   view(buffer).writeUInt32BE(value, byteIndex);
   return buffer;
 }
@@ -271,7 +304,7 @@ export function setDt(buffer: Uint8Array, byteIndex: number, value: S7DateTime |
   const t = asDateTime(value);
   checkDateTime(t);
   if (t.year < 1990 || t.year > 2089) throw new RangeError("DATE_AND_TIME year must be between 1990 and 2089");
-  const bcd = (v: number): number => (Math.floor(v / 10) << 4) | v % 10;
+  const bcd = (v: number): number => (Math.floor(v / 10) << 4) | (v % 10);
   const ms = Math.floor(t.nanosecond / 1_000_000);
   const b = buffer;
   b[byteIndex] = bcd(t.year % 100);

@@ -23,7 +23,8 @@ function visible(d: Buffer): Buffer {
   return zero < 0 ? d : d.subarray(0, zero);
 }
 
-const textField = (d: Uint8Array, a: number, b: number): Buffer => (d.length >= b ? visible(rstrip(d.subarray(a, b), [0])) : Buffer.alloc(0));
+const textField = (d: Uint8Array, a: number, b: number): Buffer =>
+  d.length >= b ? visible(rstrip(d.subarray(a, b), [0])) : Buffer.alloc(0);
 
 /** CPU identification (SZL 0x001C) with its text fields as bytes. */
 export interface RawCpuInfo {
@@ -155,10 +156,13 @@ export function diagnosticBufferRecords(d: Uint8Array): Buffer {
   if (d.length < 4) throw new S7ProtocolError(`SZL 0x00A0 reply too short for its header: ${d.length} bytes`);
   const recordLength = u16(d, 0);
   const recordCount = u16(d, 2);
-  if (recordLength !== DIAGNOSTIC_RECORD_SIZE) throw new S7ProtocolError(`SZL 0x00A0 record length is ${recordLength}, expected ${DIAGNOSTIC_RECORD_SIZE}`);
+  if (recordLength !== DIAGNOSTIC_RECORD_SIZE)
+    throw new S7ProtocolError(`SZL 0x00A0 record length is ${recordLength}, expected ${DIAGNOSTIC_RECORD_SIZE}`);
   const end = 4 + recordCount * DIAGNOSTIC_RECORD_SIZE;
   if (d.length < end) {
-    throw new S7ProtocolError(`SZL 0x00A0 announces ${recordCount} records but holds ${Math.floor((d.length - 4) / DIAGNOSTIC_RECORD_SIZE)}`);
+    throw new S7ProtocolError(
+      `SZL 0x00A0 announces ${recordCount} records but holds ${Math.floor((d.length - 4) / DIAGNOSTIC_RECORD_SIZE)}`,
+    );
   }
   return Buffer.from(d.subarray(4, end));
 }
@@ -180,7 +184,15 @@ const bcd = (b: number): number => (b >> 4) * 10 + (b & 0x0f);
 export function parseBcdTimestamp(data: Uint8Array): S7DateTime {
   let year = bcd(data[0]);
   year += year < 90 ? 2000 : 1900;
-  const t: S7DateTime = { year, month: bcd(data[1]), day: bcd(data[2]), hour: bcd(data[3]), minute: bcd(data[4]), second: bcd(data[5]), nanosecond: 0 };
+  const t: S7DateTime = {
+    year,
+    month: bcd(data[1]),
+    day: bcd(data[2]),
+    hour: bcd(data[3]),
+    minute: bcd(data[4]),
+    second: bcd(data[5]),
+    nanosecond: 0,
+  };
   checkDateTime(t);
   return t;
 }
@@ -196,7 +208,12 @@ export function parseDiagnosticBuffer(raw: Uint8Array): DiagnosticEntry[] {
     } catch {
       timestamp = null;
     }
-    entries.push({ event_id: u16(raw, at), timestamp, info: Buffer.from(raw.subarray(at + 2, at + 12)).toString("hex"), timestampBytes: ts });
+    entries.push({
+      event_id: u16(raw, at),
+      timestamp,
+      info: Buffer.from(raw.subarray(at + 2, at + 12)).toString("hex"),
+      timestampBytes: ts,
+    });
   }
   return entries;
 }

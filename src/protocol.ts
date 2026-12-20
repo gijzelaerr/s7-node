@@ -57,7 +57,8 @@ export function supportsNullAck(group: number, subfunction: number): boolean {
   return (
     (group === S7UserDataGroup.TIME && subfunction === S7UserDataSubfunction.SET_CLOCK) ||
     (group === S7UserDataGroup.SECURITY &&
-      (subfunction === S7UserDataSubfunction.SET_SESSION_PASSWORD || subfunction === S7UserDataSubfunction.CLEAR_SESSION_PASSWORD))
+      (subfunction === S7UserDataSubfunction.SET_SESSION_PASSWORD ||
+        subfunction === S7UserDataSubfunction.CLEAR_SESSION_PASSWORD))
   );
 }
 
@@ -259,7 +260,9 @@ export class S7Protocol {
 
   /** A multi-item READ_AREA request of byte ranges: [area, db, start, length] per item. */
   buildMultiReadRequest(items: ReadonlyArray<readonly [number, number, number, number]>): Buffer {
-    const specs = items.map(([area, db, start, length]) => encodeAddress(area as S7Area, db, start, S7WordLen.BYTE, length));
+    const specs = items.map(([area, db, start, length]) =>
+      encodeAddress(area as S7Area, db, start, S7WordLen.BYTE, length),
+    );
     const params = Buffer.concat([Buffer.from([S7Function.READ_AREA, items.length & 0xff]), ...specs]);
     return Buffer.concat([header(S7PDUType.REQUEST, this.nextSequence(), params.length, 0), params]);
   }
@@ -327,7 +330,8 @@ export class S7Protocol {
   }
 
   checkControlResponse(response: S7Response): void {
-    if ((response.error_code ?? 0) !== 0) throw new S7ProtocolError(`PLC control failed with error: ${response.error_code}`);
+    if ((response.error_code ?? 0) !== 0)
+      throw new S7ProtocolError(`PLC control failed with error: ${response.error_code}`);
   }
 
   buildCompressRequest(): Buffer {
@@ -340,9 +344,15 @@ export class S7Protocol {
 
   buildStartUploadRequest(blockType: number, blockNum: number): Buffer {
     assertByte(blockType, "block_type must fit in one byte");
-    if (!Number.isInteger(blockNum) || blockNum < 0 || blockNum > 99999) throw new RangeError("block_num must be between 0 and 99999");
+    if (!Number.isInteger(blockNum) || blockNum < 0 || blockNum > 99999)
+      throw new RangeError("block_num must be between 0 and 99999");
     const blockAddr = Buffer.concat([ascii("_0"), Buffer.from([blockType]), ascii(pad5(blockNum)), ascii("A")]);
-    const params = Buffer.concat([Buffer.from([S7Function.START_UPLOAD]), Buffer.alloc(7), Buffer.from([blockAddr.length]), blockAddr]);
+    const params = Buffer.concat([
+      Buffer.from([S7Function.START_UPLOAD]),
+      Buffer.alloc(7),
+      Buffer.from([blockAddr.length]),
+      blockAddr,
+    ]);
     return Buffer.concat([header(S7PDUType.REQUEST, this.nextSequence(), params.length, 0), params]);
   }
 
@@ -360,7 +370,8 @@ export class S7Protocol {
 
   parseStartUploadResponse(response: S7Response): { upload_id: number; block_length: number } {
     const raw = response.raw_parameters ?? Buffer.alloc(0);
-    if (raw.length !== 16 || raw[0] !== S7Function.START_UPLOAD) throw new S7ProtocolError("Invalid start-upload response parameters");
+    if (raw.length !== 16 || raw[0] !== S7Function.START_UPLOAD)
+      throw new S7ProtocolError("Invalid start-upload response parameters");
     const text = raw.subarray(11, 16).toString("latin1");
     const blockLength = pythonInt(text);
     if (blockLength === undefined || raw.subarray(11, 16).some((b) => b > 0x7f)) {
@@ -370,7 +381,10 @@ export class S7Protocol {
   }
 
   /** Validate and decode one upload response fragment: the payload and whether it was the last. */
-  parseUploadFragment(response: S7Response, options: { firstFragment?: boolean; includeBlockHeader?: boolean } = {}): [Buffer, boolean] {
+  parseUploadFragment(
+    response: S7Response,
+    options: { firstFragment?: boolean; includeBlockHeader?: boolean } = {},
+  ): [Buffer, boolean] {
     const raw = response.raw_parameters ?? Buffer.alloc(0);
     if (raw.length !== 2 || raw[0] !== S7Function.UPLOAD || (raw[1] !== 0 && raw[1] !== 1)) {
       throw new S7ProtocolError("Invalid upload response parameters");
@@ -395,12 +409,17 @@ export class S7Protocol {
 
   checkEndUploadResponse(response: S7Response): void {
     const raw = response.raw_parameters ?? Buffer.alloc(0);
-    if (!(raw.length === 1 && raw[0] === S7Function.END_UPLOAD)) throw new S7ProtocolError("Invalid end-upload response");
-    if ((response.raw_data ?? Buffer.alloc(0)).length) throw new S7ProtocolError("End-upload response must not contain data");
+    if (!(raw.length === 1 && raw[0] === S7Function.END_UPLOAD))
+      throw new S7ProtocolError("Invalid end-upload response");
+    if ((response.raw_data ?? Buffer.alloc(0)).length)
+      throw new S7ProtocolError("End-upload response must not contain data");
   }
 
   buildDownloadRequest(blockType: number, blockNum: number, blockData: Uint8Array): Buffer {
-    if (!(Number.isInteger(blockType) && blockType >= 0 && blockType <= 0xff) || !(Number.isInteger(blockNum) && blockNum >= 0 && blockNum <= 99999)) {
+    if (
+      !(Number.isInteger(blockType) && blockType >= 0 && blockType <= 0xff) ||
+      !(Number.isInteger(blockNum) && blockNum >= 0 && blockNum <= 99999)
+    ) {
       throw new RangeError("Invalid block type or number");
     }
     if (blockData.length > 999999) throw new RangeError("Block is too large for the download request");
@@ -433,13 +452,20 @@ export class S7Protocol {
   /** Validate a PLC request for a download slice or the download end; returns its PDU reference. */
   static parseDownloadServiceRequest(pdu: Uint8Array, func: number, blockNum: number, blockType = 0x41): number {
     const buf = Buffer.from(pdu.buffer, pdu.byteOffset, pdu.byteLength);
-    if (buf.length !== 28 || buf[0] !== 0x32 || buf[1] !== S7PDUType.REQUEST) throw new S7ProtocolError("Invalid PLC download request header");
+    if (buf.length !== 28 || buf[0] !== 0x32 || buf[1] !== S7PDUType.REQUEST)
+      throw new S7ProtocolError("Invalid PLC download request header");
     const sequence = buf.readUInt16BE(4);
     const paramLen = buf.readUInt16BE(6);
     const dataLen = buf.readUInt16BE(8);
     if (paramLen !== 18 || dataLen !== 0) throw new S7ProtocolError("Invalid PLC download request lengths");
     const params = buf.subarray(10);
-    const expected = Buffer.concat([Buffer.from([func, 0, 0, 0, 0, 0, 0, 0, 9]), ascii("_0"), Buffer.from([blockType]), ascii(pad5(blockNum)), ascii("P")]);
+    const expected = Buffer.concat([
+      Buffer.from([func, 0, 0, 0, 0, 0, 0, 0, 9]),
+      ascii("_0"),
+      Buffer.from([blockType]),
+      ascii(pad5(blockNum)),
+      ascii("P"),
+    ]);
     if (!params.equals(expected)) {
       throw new S7ProtocolError("Unexpected PLC download request");
     }
@@ -448,7 +474,8 @@ export class S7Protocol {
 
   /** Reply to a PLC DOWNLOAD_BLOCK request with one fragment. */
   static buildDownloadFragmentResponse(sequence: number, isLast: boolean, data: Uint8Array): Buffer {
-    if (!(sequence >= 0 && sequence <= 0xffff) || data.length > 0xffff) throw new RangeError("Invalid download response sequence or payload length");
+    if (!(sequence >= 0 && sequence <= 0xffff) || data.length > 0xffff)
+      throw new RangeError("Invalid download response sequence or payload length");
     const payload = Buffer.concat([u16be(data.length), u16be(0x00fb), data]);
     const head = Buffer.alloc(12);
     head[0] = 0x32;
@@ -475,7 +502,8 @@ export class S7Protocol {
    * (python-snap7 has no insert; s7-lean's `encodeInsertBlock`).
    */
   buildInsertBlockRequest(blockType: number, blockNum: number): Buffer {
-    if (!(Number.isInteger(blockNum) && blockNum >= 0 && blockNum <= 99999)) throw new RangeError("block_num must be between 0 and 99999");
+    if (!(Number.isInteger(blockNum) && blockNum >= 0 && blockNum <= 99999))
+      throw new RangeError("block_num must be between 0 and 99999");
     const params = Buffer.concat([
       Buffer.from([S7Function.PLC_CONTROL, 0, 0, 0, 0, 0, 0, 0xfd, 0, 10, 1, 0, 0x30, blockType]),
       ascii(pad5(blockNum)),
@@ -498,7 +526,11 @@ export class S7Protocol {
 
   buildListBlocksRequest(): Buffer {
     const params = userdataParams(0x43, S7UserDataSubfunction.LIST_ALL);
-    return Buffer.concat([header(S7PDUType.USERDATA, this.nextSequence(), params.length, 4), params, EMPTY_REQUEST_DATA]);
+    return Buffer.concat([
+      header(S7PDUType.USERDATA, this.nextSequence(), params.length, 4),
+      params,
+      EMPTY_REQUEST_DATA,
+    ]);
   }
 
   buildListBlocksOfTypeRequest(blockType: number): Buffer {
@@ -508,9 +540,18 @@ export class S7Protocol {
   }
 
   parseListBlocksResponse(response: S7Response): BlocksList {
-    const result: BlocksList = { OBCount: 0, FBCount: 0, FCCount: 0, SFBCount: 0, SFCCount: 0, DBCount: 0, SDBCount: 0 };
+    const result: BlocksList = {
+      OBCount: 0,
+      FBCount: 0,
+      FCCount: 0,
+      SFBCount: 0,
+      SFCCount: 0,
+      DBCount: 0,
+      SDBCount: 0,
+    };
     const raw = response.data?.data ?? Buffer.alloc(0);
-    if (raw.length !== 28) throw new S7ProtocolError("Block-count response must contain exactly seven entries (28 bytes)");
+    if (raw.length !== 28)
+      throw new S7ProtocolError("Block-count response must contain exactly seven entries (28 bytes)");
     const names: Record<number, keyof BlocksList> = {
       0x38: "OBCount",
       0x41: "DBCount",
@@ -555,6 +596,7 @@ export class S7Protocol {
     if (raw.length !== 78) throw new S7ProtocolError("Block-info response must contain exactly 78 bytes");
     return {
       BlkType: raw[1],
+      SubBlkType: raw[11],
       BlkFlags: raw[9],
       BlkLang: raw[10],
       BlkNumber: raw.readUInt16BE(12),
@@ -583,11 +625,31 @@ export class S7Protocol {
 
   /** The continuation request of a fragmented USER_DATA answer. */
   buildUserdataFollowupRequest(group: number, subfunction: number, sequenceNumber: number): Buffer {
-    const params = Buffer.from([0x00, 0x01, 0x12, 0x08, 0x12, 0x40 | (group & 0x0f), subfunction, sequenceNumber, 0, 0, 0, 0]);
-    return Buffer.concat([header(S7PDUType.USERDATA, this.nextSequence(), params.length, 4), params, EMPTY_REQUEST_DATA]);
+    const params = Buffer.from([
+      0x00,
+      0x01,
+      0x12,
+      0x08,
+      0x12,
+      0x40 | (group & 0x0f),
+      subfunction,
+      sequenceNumber,
+      0,
+      0,
+      0,
+      0,
+    ]);
+    return Buffer.concat([
+      header(S7PDUType.USERDATA, this.nextSequence(), params.length, 4),
+      params,
+      EMPTY_REQUEST_DATA,
+    ]);
   }
 
-  parseReadSzlResponse(response: S7Response, firstFragment = true): { szl_id: number; szl_index: number; data: Buffer } {
+  parseReadSzlResponse(
+    response: S7Response,
+    firstFragment = true,
+  ): { szl_id: number; szl_index: number; data: Buffer } {
     const raw = response.data?.data ?? Buffer.alloc(0);
     if (!firstFragment) return { szl_id: 0, szl_index: 0, data: Buffer.from(raw) };
     if (raw.length < 4) return { szl_id: 0, szl_index: 0, data: Buffer.alloc(0) };
@@ -596,26 +658,31 @@ export class S7Protocol {
 
   buildGetClockRequest(): Buffer {
     const params = userdataParams(0x47, S7UserDataSubfunction.GET_CLOCK);
-    return Buffer.concat([header(S7PDUType.USERDATA, this.nextSequence(), params.length, 4), params, EMPTY_REQUEST_DATA]);
+    return Buffer.concat([
+      header(S7PDUType.USERDATA, this.nextSequence(), params.length, 4),
+      params,
+      EMPTY_REQUEST_DATA,
+    ]);
   }
 
   /**
    * The set-clock request. The date is taken in local time fields, as python-snap7 takes a naive datetime.
    */
   buildSetClockRequest(dt: Date | PlcDateTime): Buffer {
-    const t = dt instanceof Date
-      ? {
-          year: dt.getFullYear(),
-          month: dt.getMonth() + 1,
-          day: dt.getDate(),
-          hour: dt.getHours(),
-          minute: dt.getMinutes(),
-          second: dt.getSeconds(),
-          millisecond: dt.getMilliseconds(),
-        }
-      : dt;
+    const t =
+      dt instanceof Date
+        ? {
+            year: dt.getFullYear(),
+            month: dt.getMonth() + 1,
+            day: dt.getDate(),
+            hour: dt.getHours(),
+            minute: dt.getMinutes(),
+            second: dt.getSeconds(),
+            millisecond: dt.getMilliseconds(),
+          }
+        : dt;
     if (!(t.year >= 1990 && t.year <= 2089)) throw new RangeError(`S7 clock supports years 1990-2089, got ${t.year}`);
-    const bcd = (v: number): number => ((Math.floor(v / 10) << 4) | v % 10) & 0xff;
+    const bcd = (v: number): number => ((Math.floor(v / 10) << 4) | (v % 10)) & 0xff;
     const weekday = (isoWeekday(t.year, t.month, t.day) % 7) + 1;
     const time = Buffer.from([
       0x00,
@@ -641,9 +708,11 @@ export class S7Protocol {
 
   /** Encode a session password: pad with spaces, XOR with 0x55 and chain every byte with the one two before. */
   static encodePassword(password: string): Buffer {
-    if (!/^[\x00-\x7f]*$/.test(password)) throw new RangeError("Session password must contain between one and eight ASCII characters");
+    if (!/^[\x00-\x7f]*$/.test(password))
+      throw new RangeError("Session password must contain between one and eight ASCII characters");
     const raw = Buffer.from(password, "latin1");
-    if (raw.length < 1 || raw.length > 8) throw new RangeError("Session password must contain between one and eight ASCII characters");
+    if (raw.length < 1 || raw.length > 8)
+      throw new RangeError("Session password must contain between one and eight ASCII characters");
     const padded = Buffer.alloc(8, 0x20);
     raw.copy(padded);
     const encoded = Buffer.alloc(8);
@@ -660,7 +729,11 @@ export class S7Protocol {
 
   buildClearSessionPasswordRequest(): Buffer {
     const params = userdataParams(0x45, S7UserDataSubfunction.CLEAR_SESSION_PASSWORD);
-    return Buffer.concat([header(S7PDUType.USERDATA, this.nextSequence(), params.length, 4), params, EMPTY_REQUEST_DATA]);
+    return Buffer.concat([
+      header(S7PDUType.USERDATA, this.nextSequence(), params.length, 4),
+      params,
+      EMPTY_REQUEST_DATA,
+    ]);
   }
 
   /** Check a USER_DATA response's parameter error, function and data return code. */
@@ -674,11 +747,15 @@ export class S7Protocol {
     if (params === null || params === undefined) throw new S7ProtocolError("Missing USERDATA response parameters");
     const paramError = params.error_code ?? 0;
     if (paramError !== 0) {
-      throw new S7ProtocolError(`USERDATA request failed: ${getProtocolErrorMessage(paramError)} (0x${paramError.toString(16).padStart(4, "0")})`);
+      throw new S7ProtocolError(
+        `USERDATA request failed: ${getProtocolErrorMessage(paramError)} (0x${paramError.toString(16).padStart(4, "0")})`,
+      );
     }
     const ldu = params.last_data_unit ?? 0;
-    if (ldu !== 0 && ldu !== 1) throw new S7ProtocolError(`Invalid USERDATA last data unit value 0x${ldu.toString(16).padStart(2, "0")}`);
-    if (expectedGroup !== undefined && params.group !== expectedGroup) throw new S7ProtocolError("Unexpected USERDATA response function group");
+    if (ldu !== 0 && ldu !== 1)
+      throw new S7ProtocolError(`Invalid USERDATA last data unit value 0x${ldu.toString(16).padStart(2, "0")}`);
+    if (expectedGroup !== undefined && params.group !== expectedGroup)
+      throw new S7ProtocolError("Unexpected USERDATA response function group");
     if (expectedSubfunction !== undefined && params.subfunction !== expectedSubfunction) {
       throw new S7ProtocolError("Unexpected USERDATA response subfunction");
     }
@@ -688,19 +765,28 @@ export class S7Protocol {
     const data = response.data;
     if (data === null || data === undefined) throw new S7ProtocolError("Missing USERDATA response data");
     const returnCode = data.return_code ?? 0xff;
-    const nullAck = options.acceptNullAck === true && returnCode === 0x0a && (data.transport_size ?? 0) === 0 && (data.data_length ?? 0) === 0;
+    const nullAck =
+      options.acceptNullAck === true &&
+      returnCode === 0x0a &&
+      (data.transport_size ?? 0) === 0 &&
+      (data.data_length ?? 0) === 0;
     if (returnCode !== 0xff && !nullAck) {
-      throw new S7ProtocolError(`USERDATA request failed: ${getReturnCodeDescription(returnCode)} (0x${returnCode.toString(16).padStart(2, "0")})`);
+      throw new S7ProtocolError(
+        `USERDATA request failed: ${getReturnCodeDescription(returnCode)} (0x${returnCode.toString(16).padStart(2, "0")})`,
+      );
     }
     if (returnCode === 0xff && data.transport_size !== 0x09) {
-      throw new S7ProtocolError(`Invalid USERDATA response transport size 0x${(data.transport_size ?? 0).toString(16).padStart(2, "0")} (expected 0x09)`);
+      throw new S7ProtocolError(
+        `Invalid USERDATA response transport size 0x${(data.transport_size ?? 0).toString(16).padStart(2, "0")} (expected 0x09)`,
+      );
     }
   }
 
   /** Require a follow-up fragment to keep the first fragment's data-unit reference. */
   static checkDataUnitReference(params: ResponseParameters | null, first: number | undefined): void {
     if (first === undefined || params === null) return;
-    if (params.data_unit_reference !== first) throw new S7ProtocolError("USERDATA fragment changes the data-unit reference of the conversation");
+    if (params.data_unit_reference !== first)
+      throw new S7ProtocolError("USERDATA fragment changes the data-unit reference of the conversation");
   }
 
   /** Parse an ACK, ACK_DATA or USER_DATA response PDU. */
@@ -765,7 +851,8 @@ export class S7Protocol {
       offset += dataLen;
     }
     if (offset !== buf.length) throw new S7ProtocolError("S7 response contains trailing bytes");
-    if (pduType === S7PDUType.USERDATA) this.checkUserdataResponse(response, undefined, undefined, { acceptNullAck: true });
+    if (pduType === S7PDUType.USERDATA)
+      this.checkUserdataResponse(response, undefined, undefined, { acceptNullAck: true });
     return response;
   }
 
@@ -775,20 +862,29 @@ export class S7Protocol {
     if (!data || Object.keys(data).length === 0) throw new S7ProtocolError("No data in response");
     const returnCode = data.return_code ?? 0;
     if (returnCode !== 0xff) {
-      throw new S7ProtocolError(`Read operation failed: ${getReturnCodeDescription(returnCode)} (0x${returnCode.toString(16).padStart(2, "0")})`);
+      throw new S7ProtocolError(
+        `Read operation failed: ${getReturnCodeDescription(returnCode)} (0x${returnCode.toString(16).padStart(2, "0")})`,
+      );
     }
     const raw = data.data ?? Buffer.alloc(0);
     S7Protocol.validateAreaResponse(response, S7Function.READ_AREA, 1);
     const expected = getSizeBytes(wordLen, count);
-    if (raw.length !== expected) throw new S7ProtocolError(`Read response size mismatch: expected ${expected} bytes, received ${raw.length}`);
+    if (raw.length !== expected)
+      throw new S7ProtocolError(`Read response size mismatch: expected ${expected} bytes, received ${raw.length}`);
     const transportSize = data.transport_size;
     let expectedLength = wordLen === S7WordLen.BIT ? count : expected;
     if (transportSize === 0x04 || transportSize === 0x05) {
       expectedLength = expected * 8;
-    } else if (!(transportSize === 0x03 || transportSize === 0x06 || transportSize === 0x07 || transportSize === 0x09)) {
+    } else if (!(
+      transportSize === 0x03 ||
+      transportSize === 0x06 ||
+      transportSize === 0x07 ||
+      transportSize === 0x09
+    )) {
       throw new S7ProtocolError("Invalid read response transport size");
     }
-    if (data.data_length !== expectedLength) throw new S7ProtocolError("Read response declared length does not match requested size");
+    if (data.data_length !== expectedLength)
+      throw new S7ProtocolError("Read response declared length does not match requested size");
     return Buffer.from(raw);
   }
 
@@ -801,14 +897,20 @@ export class S7Protocol {
 
   checkWriteResponse(response: S7Response): void {
     const headerError = response.error_code ?? 0;
-    if (headerError !== 0) throw new S7ProtocolError(`Write operation failed with S7 error code: 0x${headerError.toString(16).padStart(4, "0")}`);
+    if (headerError !== 0)
+      throw new S7ProtocolError(
+        `Write operation failed with S7 error code: 0x${headerError.toString(16).padStart(4, "0")}`,
+      );
     S7Protocol.validateAreaResponse(response, S7Function.WRITE_AREA, 1);
-    if ((response.raw_data ?? Buffer.alloc(0)).length !== 1) throw new S7ProtocolError("Write response must contain one item acknowledgement");
+    if ((response.raw_data ?? Buffer.alloc(0)).length !== 1)
+      throw new S7ProtocolError("Write response must contain one item acknowledgement");
     const data = response.data;
     if (!data) throw new S7ProtocolError("Missing write acknowledgement");
     const returnCode = data.return_code ?? 0;
     if (returnCode !== 0xff) {
-      throw new S7ProtocolError(`Write operation failed: ${getReturnCodeDescription(returnCode)} (0x${returnCode.toString(16).padStart(2, "0")})`);
+      throw new S7ProtocolError(
+        `Write operation failed: ${getReturnCodeDescription(returnCode)} (0x${returnCode.toString(16).padStart(2, "0")})`,
+      );
     }
   }
 }
@@ -839,7 +941,8 @@ function parseParameters(params: Buffer): ResponseParameters {
   if (params.length < 1) return {};
   if (params[0] === 0x00 && params.length >= 5 && params[2] === 0x12 && params[4] === 0x12) {
     if (params.length !== 12) throw new S7ProtocolError("USERDATA response parameters must contain exactly 12 bytes");
-    if (params[1] !== 0x01 || params[3] !== 0x08 || (params[5] & 0xf0) !== 0x80) throw new S7ProtocolError("Invalid USERDATA response parameter header");
+    if (params[1] !== 0x01 || params[3] !== 0x08 || (params[5] & 0xf0) !== 0x80)
+      throw new S7ProtocolError("Invalid USERDATA response parameter header");
     return {
       group: params[5] & 0x0f,
       subfunction: params[6],
@@ -851,7 +954,12 @@ function parseParameters(params: Buffer): ResponseParameters {
   }
   const functionCode = params[0];
   if (functionCode === S7Function.READ_AREA || functionCode === S7Function.WRITE_AREA) {
-    if (params.length < 2) throw new S7ProtocolError(functionCode === S7Function.READ_AREA ? "Read response parameters too short" : "Write response parameters too short");
+    if (params.length < 2)
+      throw new S7ProtocolError(
+        functionCode === S7Function.READ_AREA
+          ? "Read response parameters too short"
+          : "Write response parameters too short",
+      );
     return { function_code: functionCode, item_count: params[1] };
   }
   if (functionCode === S7Function.SETUP_COMMUNICATION) {
@@ -867,15 +975,22 @@ function parseParameters(params: Buffer): ResponseParameters {
 }
 
 function parseDataSection(section: Buffer, validateLength: boolean): ResponseData {
-  if (section.length === 1) return { return_code: section[0], transport_size: 0, data_length: 0, data: Buffer.alloc(0) };
+  if (section.length === 1)
+    return { return_code: section[0], transport_size: 0, data_length: 0, data: Buffer.alloc(0) };
   if (section.length >= 4) {
     const returnCode = section[0];
     const transportSize = section[1];
     const dataLength = section.readUInt16BE(2);
     const byteLength = [0x00, 0x03, 0x06, 0x07, 0x09].includes(transportSize) ? dataLength : Math.floor(dataLength / 8);
     if (validateLength && 4 + byteLength > section.length) throw new S7ProtocolError("Data item is truncated");
-    if (validateLength && 4 + byteLength < section.length) throw new S7ProtocolError("Data item contains trailing bytes");
-    return { return_code: returnCode, transport_size: transportSize, data_length: dataLength, data: Buffer.from(section.subarray(4, 4 + byteLength)) };
+    if (validateLength && 4 + byteLength < section.length)
+      throw new S7ProtocolError("Data item contains trailing bytes");
+    return {
+      return_code: returnCode,
+      transport_size: transportSize,
+      data_length: dataLength,
+      data: Buffer.from(section.subarray(4, 4 + byteLength)),
+    };
   }
   return { raw_data: section };
 }

@@ -14,7 +14,11 @@ function parseArea(text: string): ServerArea | undefined {
   return { code: code & 0xff, index, data: Buffer.from(data), readOnly: f[2] === "1" };
 }
 
-function parseState(cpuText: string, clockText: string, areas: string): { state: ServerState; now: ServerClock } | undefined {
+function parseState(
+  cpuText: string,
+  clockText: string,
+  areas: string,
+): { state: ServerState; now: ServerClock } | undefined {
   const cpu = nat(cpuText);
   const c = clockText.split(".").map(nat);
   if (cpu === undefined || c.length !== 8 || c.some((x) => x === undefined)) return undefined;
@@ -29,7 +33,9 @@ function parseState(cpuText: string, clockText: string, areas: string): { state:
 }
 
 function showAreas(mem: ServerArea[]): string {
-  return mem.length === 0 ? "-" : mem.map((a) => `${a.code}.${a.index}.${a.readOnly ? 1 : 0}.${bytesHex(a.data)}`).join(",");
+  return mem.length === 0
+    ? "-"
+    : mem.map((a) => `${a.code}.${a.index}.${a.readOnly ? 1 : 0}.${bytesHex(a.data)}`).join(",");
 }
 
 /** `_handle_client` on the bytes one client sends: what the server sends back. */

@@ -105,7 +105,8 @@ export class Tag {
     this.name = fields.name ?? "";
     this.accessSequence = fields.accessSequence ?? [];
     this.symbolCrc = fields.symbolCrc ?? 0;
-    if (upper(this.datatype) === "BOOL" && !(this.bit >= 0 && this.bit <= 7)) throw new RangeError(`Bit index must be 0-7, got ${this.bit}`);
+    if (upper(this.datatype) === "BOOL" && !(this.bit >= 0 && this.bit <= 7))
+      throw new RangeError(`Bit index must be 0-7, got ${this.bit}`);
   }
 
   get isSymbolic(): boolean {
@@ -139,7 +140,11 @@ export class Tag {
   }
 
   /** A tag for symbolic access from an LID access string such as `8A0E0001.A`. */
-  static fromAccessString(accessString: string, datatype: string, options: { name?: string; symbolCrc?: number; count?: number } = {}): Tag {
+  static fromAccessString(
+    accessString: string,
+    datatype: string,
+    options: { name?: string; symbolCrc?: number; count?: number } = {},
+  ): Tag {
     const parts = strip(accessString).split(".");
     const ids = parts.map((p) => {
       if (!/^[0-9a-fA-F]+$/.test(p)) throw new RangeError(`Invalid access string: ${accessString}`);
@@ -170,7 +175,8 @@ export class Tag {
 export class PLC4XTag extends Tag {
   static parse(address: string, name = ""): PLC4XTag {
     const s = upper(strip(address));
-    if (!s.includes(":")) throw new RangeError(`PLC4X tag address must include type (e.g. 'DB1.DBX0.0:BOOL'): ${address}`);
+    if (!s.includes(":"))
+      throw new RangeError(`PLC4X tag address must include type (e.g. 'DB1.DBX0.0:BOOL'): ${address}`);
     const parts = s.split(":");
     if (parts.length === 3 && parts[0].startsWith("DB")) {
       const [dbPart, offsetPart, typePart] = parts;
@@ -284,7 +290,15 @@ export class NodeS7Tag extends Tag {
       const m = NODES7_DB_RE.exec(s);
       if (m === null) throw new RangeError(`Invalid nodeS7 DB address: ${address}`);
       const [datatype, bit, count] = nodes7Type(m[2], m[4]);
-      return new NodeS7Tag({ area: Area.DB, dbNumber: digits(m[1]), byteOffset: digits(m[3]), bit, datatype, count, name });
+      return new NodeS7Tag({
+        area: Area.DB,
+        dbNumber: digits(m[1]),
+        byteOffset: digits(m[3]),
+        bit,
+        datatype,
+        count,
+        name,
+      });
     }
     const m = NODES7_AREA_RE.exec(s);
     if (m !== null) {
@@ -294,9 +308,19 @@ export class NodeS7Tag extends Tag {
       const trailing = m[4];
       if (typecode === "") {
         if (trailing === undefined) {
-          throw new RangeError(`Ambiguous nodeS7 address '${address}': bare area+offset needs a bit suffix (M7.1) or typecode (MW7).`);
+          throw new RangeError(
+            `Ambiguous nodeS7 address '${address}': bare area+offset needs a bit suffix (M7.1) or typecode (MW7).`,
+          );
         }
-        return new NodeS7Tag({ area, dbNumber: 0, byteOffset: offset, bit: digits(trailing), datatype: "BOOL", count: 1, name });
+        return new NodeS7Tag({
+          area,
+          dbNumber: 0,
+          byteOffset: offset,
+          bit: digits(trailing),
+          datatype: "BOOL",
+          count: 1,
+          name,
+        });
       }
       const [datatype, bit, count] = nodes7Type(typecode, trailing);
       return new NodeS7Tag({ area, dbNumber: 0, byteOffset: offset, bit, datatype, count, name });
@@ -322,7 +346,9 @@ export function parseTag(address: string, options: { strict?: boolean; name?: st
   if (s.includes(",")) tag = NodeS7Tag.parse(s, name);
   else if (s.includes(":")) tag = PLC4XTag.parse(s, name);
   else if (strict) {
-    throw new RangeError(`Ambiguous tag syntax '${address}': must contain ',' (nodeS7) or ':TYPE' (PLC4X). Pass strict=false to accept bare short forms.`);
+    throw new RangeError(
+      `Ambiguous tag syntax '${address}': must contain ',' (nodeS7) or ':TYPE' (PLC4X). Pass strict=false to accept bare short forms.`,
+    );
   } else tag = NodeS7Tag.parse(s, name);
   if (strict) {
     try {
@@ -335,7 +361,8 @@ export function parseTag(address: string, options: { strict?: boolean; name?: st
 }
 
 /** A tag value as {@link decodeTag} returns it. */
-export type ScalarValue = boolean | number | bigint | string | S7DateTime | { year: number; month: number; day: number };
+export type ScalarValue =
+  boolean | number | bigint | string | S7DateTime | { year: number; month: number; day: number };
 export type TagValue = ScalarValue | ScalarValue[];
 
 /** Decode a tag's bytes (from offset 0) into its value, or an array of values when count > 1. */
@@ -350,7 +377,8 @@ export function decodeTag(tag: Tag, data: Uint8Array, encoding = "latin-1"): Tag
   }
   if (up === "BOOL" && tag.count > 1) {
     const out: boolean[] = [];
-    for (let i = 0; i < tag.count; i++) out.push(getters.getBool(data, Math.floor((tag.bit + i) / 8), (tag.bit + i) % 8));
+    for (let i = 0; i < tag.count; i++)
+      out.push(getters.getBool(data, Math.floor((tag.bit + i) / 8), (tag.bit + i) % 8));
     return out;
   }
   if (tag.count > 1) {
@@ -573,7 +601,8 @@ export function nodes7NameError(tag: Tag): string | undefined {
 /** A tag in nodeS7 syntax; throws when nodeS7 cannot name it (arrays, FSTRING, types without a typecode). */
 export function renderNodes7(tag: Tag): string {
   const error = nodes7NameError(tag);
-  if (error !== undefined) throw new RangeError(`nodeS7 syntax cannot name this tag (${error}); use PLC4X syntax: ${renderPlc4x(tag)}`);
+  if (error !== undefined)
+    throw new RangeError(`nodeS7 syntax cannot name this tag (${error}); use PLC4X syntax: ${renderPlc4x(tag)}`);
   const up = upper(tag.datatype);
   const s = stringMatch(tag.datatype);
   const prefix = AREA_PREFIX.get(tag.area)!;
@@ -589,7 +618,8 @@ export function renderNodes7(tag: Tag): string {
 
 /** A DB number, offset, bit, length or count: ASCII digits only. */
 function parseNumber(s: string, address = ""): number {
-  if (s.length === 0 || !/^[0-9]+$/.test(s)) throw new RangeError(`Invalid number '${s}' in tag address '${address || s}'`);
+  if (s.length === 0 || !/^[0-9]+$/.test(s))
+    throw new RangeError(`Invalid number '${s}' in tag address '${address || s}'`);
   return Number.parseInt(s, 10);
 }
 
@@ -621,7 +651,8 @@ function parseOffset(s: string, address = ""): [number, number] {
 }
 
 function checkBit(datatype: string, addrPart: string, address: string): void {
-  if (addrPart.includes(".") && upper(datatype) !== "BOOL") throw new RangeError(`Only a BOOL tag takes a bit index: ${address}`);
+  if (addrPart.includes(".") && upper(datatype) !== "BOOL")
+    throw new RangeError(`Only a BOOL tag takes a bit index: ${address}`);
 }
 
 function parseDbAddress(s: string, address = ""): [number, number] {
@@ -651,7 +682,16 @@ export function loadCsv(text: string): Map<string, Tag> {
     const row = new Map(header.map((h, i) => [h, cells[i] ?? ""]));
     const name = (row.get("tag") ?? "").trim();
     const bitText = (row.get("bit") ?? "").trim();
-    tags.set(name, makeTag(name, Number.parseInt(row.get("db") ?? "", 10), row.get("offset") ?? "", row.get("type") ?? "", bitText ? Number.parseInt(bitText, 10) : 0));
+    tags.set(
+      name,
+      makeTag(
+        name,
+        Number.parseInt(row.get("db") ?? "", 10),
+        row.get("offset") ?? "",
+        row.get("type") ?? "",
+        bitText ? Number.parseInt(bitText, 10) : 0,
+      ),
+    );
   }
   return tags;
 }
@@ -680,7 +720,10 @@ function splitCsvLine(line: string): string[] {
 
 /** Tags from JSON text: `{"name": {"db": N, "offset": M, "type": "T", "bit": B}, ...}`. */
 export function loadJson(text: string): Map<string, Tag> {
-  const data = JSON.parse(text) as Record<string, { db: number | string; offset: number | string; type: string; bit?: number | string }>;
+  const data = JSON.parse(text) as Record<
+    string,
+    { db: number | string; offset: number | string; type: string; bit?: number | string }
+  >;
   const tags = new Map<string, Tag>();
   for (const [name, info] of Object.entries(data)) {
     tags.set(name, makeTag(name, Number(info.db), String(info.offset), info.type, Number(info.bit ?? 0)));

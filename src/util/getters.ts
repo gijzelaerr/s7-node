@@ -8,7 +8,14 @@
  */
 
 import { decodeText, decodeUtf16be } from "./text.js";
-import { type S7DateTime, checkDateTime, civilFromDays, compareDateTime, daysFromCivil, fromEpochNanoseconds } from "./values.js";
+import {
+  type S7DateTime,
+  checkDateTime,
+  civilFromDays,
+  compareDateTime,
+  daysFromCivil,
+  fromEpochNanoseconds,
+} from "./values.js";
 
 /** A value does not fit in the buffer at the given index. */
 export class BufferTooShortError extends RangeError {
@@ -26,13 +33,16 @@ function view(buffer: Uint8Array): Buffer {
 export function checkSpace(buffer: Uint8Array, byteIndex: number, size: number): void {
   if (!Number.isInteger(byteIndex) || byteIndex < 0) throw new RangeError(`invalid byte index ${byteIndex}`);
   if (byteIndex + size > buffer.length) {
-    throw new BufferTooShortError(`${size} bytes at index ${byteIndex} do not fit in a buffer of ${buffer.length} bytes`);
+    throw new BufferTooShortError(
+      `${size} bytes at index ${byteIndex} do not fit in a buffer of ${buffer.length} bytes`,
+    );
   }
 }
 
 /** Throw unless the bit index is 0..7. */
 export function checkBitIndex(boolIndex: number): void {
-  if (!(Number.isInteger(boolIndex) && boolIndex >= 0 && boolIndex <= 7)) throw new RangeError(`Bit index must be 0-7, got ${boolIndex}`);
+  if (!(Number.isInteger(boolIndex) && boolIndex >= 0 && boolIndex <= 7))
+    throw new RangeError(`Bit index must be 0-7, got ${boolIndex}`);
 }
 
 export function getBool(buffer: Uint8Array, byteIndex: number, boolIndex: number): boolean {
@@ -66,7 +76,13 @@ export function getReal(buffer: Uint8Array, byteIndex: number): number {
 }
 
 /** A fixed-length string; trailing spaces are removed unless removePadding is false. */
-export function getFstring(buffer: Uint8Array, byteIndex: number, maxLength: number, removePadding = true, encoding = "latin-1"): string {
+export function getFstring(
+  buffer: Uint8Array,
+  byteIndex: number,
+  maxLength: number,
+  removePadding = true,
+  encoding = "latin-1",
+): string {
   checkSpace(buffer, byteIndex, maxLength);
   const text = decodeText(buffer.subarray(byteIndex, byteIndex + maxLength), encoding);
   return removePadding ? text.replace(/ +$/, "") : text;
@@ -83,7 +99,9 @@ export function getString(buffer: Uint8Array, byteIndex: number, encoding = "lat
     );
   }
   if (byteIndex + 2 + length > buffer.length) {
-    throw new BufferTooShortError(`String contains ${length} chars, but only ${buffer.length - byteIndex - 2} bytes are in the buffer`);
+    throw new BufferTooShortError(
+      `String contains ${length} chars, but only ${buffer.length - byteIndex - 2} bytes are in the buffer`,
+    );
   }
   return decodeText(buffer.subarray(byteIndex + 2, byteIndex + 2 + length), encoding);
 }
@@ -108,7 +126,8 @@ export function getS5time(buffer: Uint8Array, byteIndex: number): number {
   const word = view(buffer).readUInt16BE(byteIndex);
   const base = [10, 100, 1000, 10000][(word >> 12) & 0x3];
   const digits = [(word >> 8) & 0xf, (word >> 4) & 0xf, word & 0xf];
-  if (digits.some((d) => d > 9)) throw new RangeError(`S5TIME count ${(word & 0xfff).toString(16).padStart(3, "0")} is not BCD`);
+  if (digits.some((d) => d > 9))
+    throw new RangeError(`S5TIME count ${(word & 0xfff).toString(16).padStart(3, "0")} is not BCD`);
   return (digits[0] * 100 + digits[1] * 10 + digits[2]) * base;
 }
 
@@ -120,7 +139,15 @@ export function getDt(buffer: Uint8Array, byteIndex: number): S7DateTime {
   let year = bcd(b[0]);
   year = year < 90 ? 2000 + year : 1900 + year;
   const ms = bcd(b[6]) * 10 + bcd(b[7] >> 4);
-  const t: S7DateTime = { year, month: bcd(b[1]), day: bcd(b[2]), hour: bcd(b[3]), minute: bcd(b[4]), second: bcd(b[5]), nanosecond: ms * 1_000_000 };
+  const t: S7DateTime = {
+    year,
+    month: bcd(b[1]),
+    day: bcd(b[2]),
+    hour: bcd(b[3]),
+    minute: bcd(b[4]),
+    second: bcd(b[5]),
+    nanosecond: ms * 1_000_000,
+  };
   checkDateTime(t);
   return t;
 }
@@ -164,7 +191,8 @@ export function getUlint(buffer: Uint8Array, byteIndex: number): bigint {
 export function getTod(buffer: Uint8Array, byteIndex: number): number {
   checkSpace(buffer, byteIndex, 4);
   const ms = view(buffer).readUInt32BE(byteIndex);
-  if (ms >= 86_400_000) throw new RangeError("Time_Of_Date can't be extracted from bytearray. Bytearray contains unexpected values.");
+  if (ms >= 86_400_000)
+    throw new RangeError("Time_Of_Date can't be extracted from bytearray. Bytearray contains unexpected values.");
   return ms;
 }
 
@@ -173,7 +201,8 @@ export function getDate(buffer: Uint8Array, byteIndex = 0): { year: number; mont
   checkSpace(buffer, byteIndex, 2);
   const days = view(buffer).readUInt16BE(byteIndex);
   const date = civilFromDays(daysFromCivil(1990, 1, 1) + days);
-  if (daysFromCivil(date.year, date.month, date.day) > daysFromCivil(2168, 12, 31)) throw new RangeError("date_val is higher than specification allows.");
+  if (daysFromCivil(date.year, date.month, date.day) > daysFromCivil(2168, 12, 31))
+    throw new RangeError("date_val is higher than specification allows.");
   return date;
 }
 
@@ -245,7 +274,9 @@ export function getWstring(buffer: Uint8Array, byteIndex: number): string {
   }
   const start = byteIndex + 4;
   if (start + chars * 2 > buffer.length) {
-    throw new BufferTooShortError(`WString contains ${chars} chars, but only ${buffer.length - start} bytes are in the buffer`);
+    throw new BufferTooShortError(
+      `WString contains ${chars} chars, but only ${buffer.length - start} bytes are in the buffer`,
+    );
   }
   return decodeUtf16be(buffer.subarray(start, start + chars * 2));
 }

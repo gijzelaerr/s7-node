@@ -41,9 +41,28 @@ const be32 = (n: number): number[] => [...be16(Math.floor(n / 65536)), ...be16(n
 /** `_build_partner_data_pdu`. */
 export function encodeBsend(u: BsendUnit): Buffer {
   const varSpec = [0x12, 0x06, 0x13, 0x00, ...be32(u.rId), ...(u.blockLength === undefined ? [] : be16(u.blockLength))];
-  const data = Buffer.concat([Buffer.from([0xff, 0x09, ...be16(varSpec.length + u.payload.length), ...varSpec]), u.payload]);
-  const params = [0x00, 0x01, 0x12, 0x08, 0x12, 0x46, 0x01, u.sequence & 0xff, u.duRef & 0xff, u.last ? 0x00 : 0x01, 0x00, 0x00];
-  return Buffer.concat([Buffer.from([0x32, 0x07, 0x00, 0x00, ...be16(u.pduRef), ...be16(12), ...be16(data.length), ...params]), data]);
+  const data = Buffer.concat([
+    Buffer.from([0xff, 0x09, ...be16(varSpec.length + u.payload.length), ...varSpec]),
+    u.payload,
+  ]);
+  const params = [
+    0x00,
+    0x01,
+    0x12,
+    0x08,
+    0x12,
+    0x46,
+    0x01,
+    u.sequence & 0xff,
+    u.duRef & 0xff,
+    u.last ? 0x00 : 0x01,
+    0x00,
+    0x00,
+  ];
+  return Buffer.concat([
+    Buffer.from([0x32, 0x07, 0x00, 0x00, ...be16(u.pduRef), ...be16(12), ...be16(data.length), ...params]),
+    data,
+  ]);
 }
 
 const val16 = (b: Uint8Array, i: number): number => b[i] * 256 + b[i + 1];
@@ -79,15 +98,41 @@ export function decodeBsend(b: Uint8Array): BsendUnit | undefined {
 /** `_build_partner_ack`, with the error code a field. */
 export function encodeAck(a: BsendAck): Buffer {
   return Buffer.from([
-    0x32, 0x07, 0x00, 0x00, ...be16(a.pduRef), 0x00, 0x0c, 0x00, 0x04,
-    0x00, 0x01, 0x12, 0x08, 0x12, 0x86, 0x01, a.sequence & 0xff, 0x00, 0x00, ...be16(a.errorCode), 0x0a, 0x00, 0x00, 0x00,
+    0x32,
+    0x07,
+    0x00,
+    0x00,
+    ...be16(a.pduRef),
+    0x00,
+    0x0c,
+    0x00,
+    0x04,
+    0x00,
+    0x01,
+    0x12,
+    0x08,
+    0x12,
+    0x86,
+    0x01,
+    a.sequence & 0xff,
+    0x00,
+    0x00,
+    ...be16(a.errorCode),
+    0x0a,
+    0x00,
+    0x00,
+    0x00,
   ]);
 }
 
 /** The strict reading of a BSEND acknowledgement. */
 export function decodeAck(b: Uint8Array): BsendAck | undefined {
   if (b.length !== 26) return undefined;
-  if (!matches(b, 0, [0x32, 0x07, 0x00, 0x00]) || !matches(b, 6, [0x00, 0x0c, 0x00, 0x04, 0x00, 0x01, 0x12, 0x08, 0x12, 0x86, 0x01])) return undefined;
+  if (
+    !matches(b, 0, [0x32, 0x07, 0x00, 0x00]) ||
+    !matches(b, 6, [0x00, 0x0c, 0x00, 0x04, 0x00, 0x01, 0x12, 0x08, 0x12, 0x86, 0x01])
+  )
+    return undefined;
   if (!matches(b, 18, [0x00, 0x00]) || !matches(b, 22, [0x0a, 0x00, 0x00, 0x00])) return undefined;
   return { pduRef: val16(b, 4), sequence: b[17], errorCode: val16(b, 20) };
 }
@@ -100,14 +145,34 @@ export function encodeUsend(f: UsendFrame): Buffer {
     if (i + 1 < f.items.length && x.length % 2 === 1) parts.push(Buffer.from([0x00]));
   });
   const data = Buffer.concat(parts);
-  const head = [0x32, 0x07, 0x00, 0x00, ...be16(f.pduRef), ...be16(10), ...be16(data.length), 0x00, 0x01, 0x12, 0x06, 0x13, 0x00, ...be32(f.rId)];
+  const head = [
+    0x32,
+    0x07,
+    0x00,
+    0x00,
+    ...be16(f.pduRef),
+    ...be16(10),
+    ...be16(data.length),
+    0x00,
+    0x01,
+    0x12,
+    0x06,
+    0x13,
+    0x00,
+    ...be32(f.rId),
+  ];
   return Buffer.concat([Buffer.from(head), data]);
 }
 
 /** The strict reading of a USEND frame. */
 export function decodeUsend(b: Uint8Array): UsendFrame | undefined {
   if (b.length < 24) return undefined;
-  if (!matches(b, 0, [0x32, 0x07, 0x00, 0x00]) || !matches(b, 10, [0x00, 0x01, 0x12, 0x06, 0x13, 0x00]) || !matches(b, 20, [0xff, 0x02])) return undefined;
+  if (
+    !matches(b, 0, [0x32, 0x07, 0x00, 0x00]) ||
+    !matches(b, 10, [0x00, 0x01, 0x12, 0x06, 0x13, 0x00]) ||
+    !matches(b, 20, [0xff, 0x02])
+  )
+    return undefined;
   if (val16(b, 6) !== 10) return undefined;
   const rest = b.subarray(24);
   if (rest.length + 4 !== val16(b, 8)) return undefined;
@@ -169,7 +234,8 @@ export interface RecvState {
   acks: [number, number][];
 }
 
-export type RecvOutcome = { kind: "block"; data: Buffer } | { kind: "usend"; frame: UsendFrame } | { kind: "incomplete" };
+export type RecvOutcome =
+  { kind: "block"; data: Buffer } | { kind: "usend"; frame: UsendFrame } | { kind: "incomplete" };
 
 /** A reception that has not started, with the sequence counter at COUNTER. */
 export function initialRecvState(counter: number): RecvState {
@@ -196,7 +262,10 @@ export function recvStep(st: RecvState, frame: PartnerFrame): { state: RecvState
     if (st.fragmented && total !== received.length) throw new Error("Incorrect bsend-lenght");
     if (reassembled.length > 65534 || received.length > 65534) throw new Error("BSEND block too long");
     if (total < reassembled.length) throw new Error("BSEND block longer than announced");
-    return { state: { fragmented: st.fragmented, acc: reassembled, total, counter, acks }, outcome: { kind: "block", data: received } };
+    return {
+      state: { fragmented: st.fragmented, acc: reassembled, total, counter, acks },
+      outcome: { kind: "block", data: received },
+    };
   }
   const acc = Buffer.concat([st.acc, u.payload]);
   if (acc.length > 65534 || u.payload.length > 65534) throw new Error("BSEND block too long");

@@ -36,7 +36,12 @@ function response(reference: number, pdu: Buffer) {
 }
 
 /** s7-lean's job-response checks: header lengths exact, reference, no error, ACK_DATA (or any ACK), function. */
-function strictAck(reference: number, pdu: Buffer, func: number, anyAck = false): { parameters: Buffer; data: Buffer } | undefined {
+function strictAck(
+  reference: number,
+  pdu: Buffer,
+  func: number,
+  anyAck = false,
+): { parameters: Buffer; data: Buffer } | undefined {
   if (pdu.length < 12 || pdu[0] !== 0x32 || (pdu[1] !== 2 && pdu[1] !== 3)) return undefined;
   const paramLength = pdu.readUInt16BE(6);
   const dataLength = pdu.readUInt16BE(8);
@@ -112,7 +117,15 @@ function enc(parts: string[]): Answer {
     const number = blockNumber(3);
     const load = n(4);
     const mc7 = n(5);
-    if (t === undefined || number === undefined || load === undefined || mc7 === undefined || load > 999999 || mc7 > 999999) return REJECT;
+    if (
+      t === undefined ||
+      number === undefined ||
+      load === undefined ||
+      mc7 === undefined ||
+      load > 999999 ||
+      mc7 > 999999
+    )
+      return REJECT;
     return done(p.buildDownloadRequestSizes(t, number, load, mc7));
   }
   if (verb === "dlfrag" && parts.length === 4) {
@@ -147,7 +160,9 @@ function enc(parts: string[]): Answer {
     } catch {
       return REJECT;
     }
-    return done(buildCotpCr({ srcRef: r, localTsap: localTsap!, remoteTsap: 0, tpduSize: exponent! & 0xff, routing: target }));
+    return done(
+      buildCotpCr({ srcRef: r, localTsap: localTsap!, remoteTsap: 0, tpduSize: exponent! & 0xff, routing: target }),
+    );
   }
   return REJECT;
 }
@@ -167,7 +182,11 @@ export function answerCore(parts: string[]): Answer | undefined {
       if (pdu[1] !== 0x07) return REJECT;
       protocol.checkUserdataResponse(parsed, g, s, { acceptNullAck: supportsNullAck(g, s) });
       const params = parsed.parameters ?? {};
-      return accept(String(params.sequence_number), params.last_data_unit ? "1" : "0", toHex(parsed.data?.data ?? Buffer.alloc(0)));
+      return accept(
+        String(params.sequence_number),
+        params.last_data_unit ? "1" : "0",
+        toHex(parsed.data?.data ?? Buffer.alloc(0)),
+      );
     }
     case "upload": {
       if (parts.length !== 3) return REJECT;
@@ -204,7 +223,19 @@ export function answerCore(parts: string[]): Answer | undefined {
       }
       if (kind === "blocklist") return accept(...protocol.parseListBlocksOfTypeResponse(parsed).map(String));
       const i = protocol.parseGetBlockInfoResponse(parsed);
-      return accept(...[i.BlkNumber, i.MC7Size, i.LoadSize, i.LocalData, i.SBBLength, i.CheckSum, i.Version, i.BlkFlags, i.BlkLang].map(String));
+      return accept(
+        ...[
+          i.BlkNumber,
+          i.MC7Size,
+          i.LoadSize,
+          i.LocalData,
+          i.SBBLength,
+          i.CheckSum,
+          i.Version,
+          i.BlkFlags,
+          i.BlkLang,
+        ].map(String),
+      );
     }
     case "clock": {
       if (parts.length !== 2) return REJECT;
@@ -220,7 +251,15 @@ export function answerCore(parts: string[]): Answer | undefined {
       if (parts.length !== 5) return REJECT;
       const [f, t, number] = [nat(parts[1]), nat(parts[2]), nat(parts[3])];
       const pdu = fromHex(parts[4]);
-      if (f === undefined || t === undefined || number === undefined || pdu === undefined || !BLOCK_TYPES.has(t) || number > 99999) return REJECT;
+      if (
+        f === undefined ||
+        t === undefined ||
+        number === undefined ||
+        pdu === undefined ||
+        !BLOCK_TYPES.has(t) ||
+        number > 99999
+      )
+        return REJECT;
       S7Protocol.parseDownloadServiceRequest(pdu, f & 0xff, number, t);
       return accept();
     }
@@ -230,7 +269,8 @@ export function answerCore(parts: string[]): Answer | undefined {
       const pdu = fromHex(parts[2]);
       if (r === undefined || pdu === undefined) return REJECT;
       const ack = strictAck(r, pdu, S7Function.START_UPLOAD);
-      if (ack === undefined || (ack.parameters.length !== 8 && ack.parameters.length !== 16) || ack.data.length !== 0) return REJECT;
+      if (ack === undefined || (ack.parameters.length !== 8 && ack.parameters.length !== 16) || ack.data.length !== 0)
+        return REJECT;
       let load = "-";
       if (ack.parameters.length === 16) {
         const digits = ack.parameters.subarray(11, 16);
@@ -254,14 +294,21 @@ export function answerCore(parts: string[]): Answer | undefined {
       const pdu = fromHex(parts[3]);
       if (r === undefined || f === undefined || pdu === undefined) return REJECT;
       const ack = strictAck(r, pdu, f & 0xff, true);
-      return ack === undefined || (ack.parameters.length !== 1 && ack.parameters.length !== 2) || ack.data.length !== 0 ? REJECT : accept();
+      return ack === undefined || (ack.parameters.length !== 1 && ack.parameters.length !== 2) || ack.data.length !== 0
+        ? REJECT
+        : accept();
     }
     case "routedtsap": {
       if (parts.length !== 2) return REJECT;
       const tsap = fromHex(parts[1]);
       const target = tsap === undefined ? undefined : decodeCalledTsap(tsap);
       if (target === undefined) return REJECT;
-      return accept(String(target.subnetFirst), String(target.subnetSecond), toHex(target.address), String(target.tsap));
+      return accept(
+        String(target.subnetFirst),
+        String(target.subnetSecond),
+        toHex(target.address),
+        String(target.tsap),
+      );
     }
   }
   return undefined;

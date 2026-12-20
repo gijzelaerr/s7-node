@@ -8,19 +8,35 @@
     "type": "git",
     "url": "git+https://github.com/gijzelaerr/s7-node.git"
   },
-  "keywords": ["s7", "siemens", "plc", "snap7", "s7comm", "industrial", "iso-on-tcp"],
+  "homepage": "https://github.com/gijzelaerr/s7-node#readme",
+  "bugs": "https://github.com/gijzelaerr/s7-node/issues",
+  "keywords": [
+    "s7",
+    "siemens",
+    "plc",
+    "snap7",
+    "s7comm",
+    "s7-300",
+    "s7-400",
+    "logo",
+    "industrial",
+    "iso-on-tcp"
+  ],
   "type": "module",
   "engines": {
     "node": ">=22"
   },
+  "main": "./dist/src/index.js",
+  "types": "./dist/src/index.d.ts",
   "exports": {
     ".": {
       "types": "./dist/src/index.d.ts",
       "default": "./dist/src/index.js"
     }
   },
-  "main": "./dist/src/index.js",
-  "types": "./dist/src/index.d.ts",
+  "bin": {
+    "s7-cli": "./dist/bin/s7-cli.js"
+  },
   "files": [
     "dist/src",
     "dist/bin",
@@ -28,12 +44,15 @@
     "LICENSE"
   ],
   "scripts": {
-    "build": "tsc -p tsconfig.json",
-    "test": "node --test \"dist/test/**/*.test.js\"",
+    "build": "tsc -p .",
+    "test": "npm run build && node --test \"dist/test/**/*.test.js\"",
+    "format": "prettier --write .",
+    "format:check": "prettier --check .",
     "oracle": "node dist/bin/s7-decode-oracle.js"
   },
   "devDependencies": {
-    "@types/node": "^24.0.0",
+    "@types/node": "^22.0.0",
+    "prettier": "^3.6.0",
     "typescript": "^5.9.0"
   }
 }

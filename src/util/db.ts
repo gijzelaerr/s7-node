@@ -77,7 +77,8 @@ export function rowOffset(entry: SpecEntry): [number, number | undefined] | unde
 }
 
 /** A value a row member can hold. */
-export type RowValue = ReturnType<typeof g.getBool> | number | bigint | string | ReturnType<typeof g.getDt> | ReturnType<typeof g.getDate>;
+export type RowValue =
+  ReturnType<typeof g.getBool> | number | bigint | string | ReturnType<typeof g.getDt> | ReturnType<typeof g.getDate>;
 
 /** What DB and Row need of a client. */
 export interface RowClient {
@@ -391,7 +392,9 @@ export class DB {
     if (this.rowSize < 0) throw new RangeError("row_size must be greater equal zero.");
     const total = this.size * (this.rowSize + this.rowOffset);
     const data =
-      this.area === Area.DB ? await client.dbRead(this.dbNumber, this.dbOffset, total) : await client.readArea(this.area, 0, this.dbOffset, total);
+      this.area === Area.DB
+        ? await client.dbRead(this.dbNumber, this.dbOffset, total)
+        : await client.readArea(this.area, 0, this.dbOffset, total);
     this.data.set(data, this.dbOffset);
     this.index.clear();
     this.makeRows();
