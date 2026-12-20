@@ -1,0 +1,6 @@
+dist/
+node_modules/
+.corpus/
+package-lock.json
+test/data/
+*.md

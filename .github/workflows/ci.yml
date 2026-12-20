@@ -1,0 +1,76 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# The account runs at most five macOS jobs at once: a newer push cancels the run it replaces.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build and test (${{ matrix.os }}, Node ${{ matrix.node }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        node: ["22", "24"]
+        include:
+          - os: macos-latest
+            node: "24"
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - run: npm ci
+      - run: npm run format:check
+      - name: Build, unit and loopback tests
+        run: npm test
+      - name: Install python-snap7 at SNAP7_PIN
+        run: python -m pip install "python-snap7 @ git+https://github.com/gijzelaerr/python-snap7@$(cat SNAP7_PIN)"
+      - name: The request vectors are python-snap7's at SNAP7_PIN
+        run: python integration/request_vectors.py --check
+      - name: The client, s7-cli, server and Partner against python-snap7
+        run: python integration/run.py
+      - name: Fetch the conformance corpus at CORPUS_PIN
+        run: |
+          git clone --quiet https://github.com/gijzelaerr/s7-lean .corpus
+          git -C .corpus checkout --quiet "$(cat CORPUS_PIN)"
+      - name: The decoder oracle passes the conformance corpus
+        run: python .corpus/integration/conformance.py check-oracle --kinds "$(cat CORPUS_KINDS)" node dist/bin/s7-decode-oracle.js
+
+  package:
+    name: Package
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v6
+        with:
+          node-version: "24"
+      - run: npm ci
+      - run: npm run build
+      - name: Lint the Python harness
+        run: pipx run ruff check integration && pipx run ruff format --check integration
+      - name: Pack and import the package
+        run: |
+          npm pack
+          mkdir /tmp/consumer && cd /tmp/consumer
+          npm init -y > /dev/null
+          npm install --no-audit --no-fund "$GITHUB_WORKSPACE"/gijzelaerr-s7-*.tgz
+          node --input-type=module -e "import { Client, Server, Logo, Partner, PPIClient } from '@gijzelaerr/s7'; console.log(typeof Client, typeof Server, typeof Logo, typeof Partner, typeof PPIClient)"
