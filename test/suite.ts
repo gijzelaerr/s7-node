@@ -6,6 +6,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Client } from "../src/client.js";
+import { S7ProtocolError } from "../src/errors.js";
 import { Logo } from "../src/logo/logo.js";
 import { Area, Block } from "../src/types.js";
 
@@ -119,6 +120,9 @@ export function clientSuite(name: string, address: () => { host: string; port: n
       const diagnostic = await c.readDiagnosticBuffer();
       assert.equal(diagnostic.length, 1);
       assert.equal(diagnostic[0]!.event_id, 0x4302);
+      // Like an S7-1200/1500, the emulator refuses SZL 0x0025 (process image partitions).
+      await assert.rejects(c.readProcessImagePartitions(), S7ProtocolError);
+      assert.ok(c.getConnected());
       const blocks = await c.listBlocks();
       assert.ok(blocks.DBCount >= 3);
       assert.deepEqual((await c.listBlocksOfType(Block.DB, 100)).slice(0, 3), [1, 2, 3]);
