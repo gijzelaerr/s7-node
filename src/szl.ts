@@ -167,6 +167,21 @@ export function diagnosticBufferRecords(d: Uint8Array): Buffer {
   return Buffer.from(d.subarray(4, end));
 }
 
+/**
+ * `szl_list_ids`: the SZL IDs of an SZL 0x0000 reply, two bytes each, after its header (`LENTHDR` 2, `N_DR`).
+ */
+export function szlListIds(d: Uint8Array): Buffer {
+  if (d.length < 4) throw new S7ProtocolError(`SZL 0x0000 reply too short for its header: ${d.length} bytes`);
+  const recordLength = u16(d, 0);
+  const recordCount = u16(d, 2);
+  if (recordLength !== 2) throw new S7ProtocolError(`SZL 0x0000 record length is ${recordLength}, expected 2`);
+  const end = 4 + recordCount * 2;
+  if (d.length < end) {
+    throw new S7ProtocolError(`SZL 0x0000 announces ${recordCount} IDs but holds ${Math.floor((d.length - 4) / 2)}`);
+  }
+  return Buffer.from(d.subarray(4, end));
+}
+
 /** One diagnostic buffer entry. */
 export interface DiagnosticEntry {
   event_id: number;

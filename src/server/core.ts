@@ -41,6 +41,8 @@ interface Download {
   blockNum: number;
   data: Buffer;
   maxSize: number;
+  /** The MC7 size the request declared. */
+  mc7: number;
   phase: Phase;
   sequence: number;
 }
@@ -387,7 +389,28 @@ function szlData(cpu: number, id: number): number[] | undefined {
       return [...be16(20), ...be16(1), ...be16(event), 0xff, cpu, ...new Array<number>(16).fill(0)];
     }
     case 0x0000:
-      return [0x00, 0x00, 0x00, 0x11, 0x00, 0x1c, 0x01, 0x31, 0x02, 0x32, 0x04, 0x24];
+      // LENTHDR 2, N_DR 7, the IDs
+      return [
+        ...be16(2),
+        ...be16(7),
+        ...[0x00, 0x00, 0x00, 0x11, 0x00, 0x1c, 0x00, 0xa0, 0x01, 0x31, 0x02, 0x32, 0x04, 0x24],
+      ];
+    case 0x00a0:
+      // the diagnostic buffer: one record, event 0x4302 at 2024-01-01 00:00:00.000 (a Monday)
+      return [
+        ...be16(20),
+        ...be16(1),
+        ...be16(0x4302),
+        ...new Array<number>(10).fill(0),
+        0x24,
+        0x01,
+        0x01,
+        0,
+        0,
+        0,
+        0,
+        0x02,
+      ];
     default:
       return undefined;
   }
@@ -572,8 +595,15 @@ function startUpload(s: ServerState, sequence: number, p: Buffer): Buffer {
   const a = lookup(s.mem, 0x84, num);
   if (a === undefined) return errorReply(sequence, 0xd209);
   s.upload = { blockNum: num, offset: 0 };
-  return ackData(sequence, [0x1d, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, ...digits5(a.data.length + 36)], []);
+  return ackData(
+    sequence,
+    [0x1d, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, ...digits5(36 + a.data.length + BLOCK_FOOTER_SIZE)],
+    [],
+  );
 }
+
+/** The footer an uploaded block ends with: Snap7's `TS7BlockFooter` (src/core/s7_types.h in davenardella/snap7). */
+const BLOCK_FOOTER_SIZE = 56;
 
 /** The largest upload fragment the server sends. */
 const UPLOAD_FRAGMENT = 462;
@@ -582,10 +612,11 @@ function upload(s: ServerState, sequence: number, p: Buffer): Buffer {
   const u = s.upload;
   if (u === undefined) return errorReply(sequence, 0x8104);
   if (!(p.length === 8 && p[0] === 0x1e && p[7] === 1)) return errorReply(sequence, 0x8104);
-  const block = lookup(s.mem, 0x84, u.blockNum)?.data ?? Buffer.alloc(0);
+  const code = lookup(s.mem, 0x84, u.blockNum)?.data ?? Buffer.alloc(0);
+  const block = Buffer.concat([code, Buffer.alloc(BLOCK_FOOTER_SIZE)]);
   let header: number[] = [];
   if (u.offset === 0) {
-    if (u.blockNum > 65535 || block.length > 65535) return errorReply(sequence, 0x8000);
+    if (u.blockNum > 65535 || code.length > 65535) return errorReply(sequence, 0x8000);
     header = [
       0,
       0,
@@ -594,9 +625,9 @@ function upload(s: ServerState, sequence: number, p: Buffer): Buffer {
       5,
       0x0a,
       ...be16(u.blockNum),
-      ...be32(block.length + 36),
+      ...be32(36 + code.length + BLOCK_FOOTER_SIZE),
       ...new Array<number>(22).fill(0),
-      ...be16(block.length),
+      ...be16(code.length),
     ];
   }
   const chunk = block.subarray(u.offset, u.offset + UPLOAD_FRAGMENT - header.length);
@@ -612,7 +643,7 @@ function endUpload(s: ServerState, sequence: number, p: Buffer): Buffer {
   if (!(p.length === 8 && p[0] === 0x1f && p[7] === 1)) return errorReply(sequence, 0x8104);
   const a = lookup(s.mem, 0x84, u.blockNum);
   if (a === undefined) return errorReply(sequence, 0x8000);
-  if (u.offset < a.data.length) return errorReply(sequence, 0x8104);
+  if (u.offset < a.data.length + BLOCK_FOOTER_SIZE) return errorReply(sequence, 0x8104);
   s.upload = undefined;
   return ackData(sequence, [0x1f], []);
 }
@@ -635,9 +666,25 @@ function requestDownload(s: ServerState, sequence: number, p: Buffer, dataSec: B
   if (num === undefined || declared === undefined || mc7 === undefined) return errorReply(sequence, 0x8104);
   if (p[11] !== 0x41) return errorReply(sequence, 0x8104);
   const a = lookup(s.mem, 0x84, num);
-  if (a === undefined || declared > a.data.length || mc7 > declared) return errorReply(sequence, 0x8104);
-  s.download = { blockNum: num, data: Buffer.alloc(0), maxSize: declared, phase: "startAck", sequence };
+  if (a === undefined || mc7 > declared) return errorReply(sequence, 0x8104);
+  // Bytes that fit the DB are stored as they are; a larger download must be a block whose MC7 code fits.
+  if (!(declared <= a.data.length || (mc7 <= a.data.length && declared >= mc7 + 36)))
+    return errorReply(sequence, 0x8104);
+  s.download = { blockNum: num, data: Buffer.alloc(0), maxSize: declared, mc7, phase: "startAck", sequence };
   return ackData(sequence, [0x1a], []);
+}
+
+/**
+ * Whether downloaded bytes are a DB block: a compact header (format 1, language DB) declaring `mc7` bytes of MC7 code,
+ * which the bytes hold after the header.
+ */
+function isBlock(data: Buffer, mc7: number): boolean {
+  return data.length >= 36 + mc7 && data[2] === 1 && data[4] === 5 && val16(data, 34) === mc7;
+}
+
+/** What a download stores at the start of its DB: a block's MC7 code, other bytes as they are. */
+function downloadedBytes(d: Download): Buffer {
+  return isBlock(d.data, d.mc7) ? d.data.subarray(36, 36 + d.mc7) : d.data;
 }
 
 /** `_build_download_service_request`: ask for the next fragment (0x1B) or the end (0x1C). */
@@ -677,8 +724,9 @@ function downloadResponse(s: ServerState, pdu: Buffer): Buffer | undefined {
   if (d.phase === "finish") {
     if (params.length !== 1 || params[0] !== 0x1c || data.length !== 0) return reject();
     const a = lookup(s.mem, 0x84, d.blockNum);
-    if (a === undefined || d.data.length !== d.maxSize) return reject();
-    d.data.copy(a.data, 0);
+    const stored = downloadedBytes(d);
+    if (a === undefined || d.data.length !== d.maxSize || stored.length > a.data.length) return reject();
+    stored.copy(a.data, 0);
     s.download = undefined;
     return undefined;
   }

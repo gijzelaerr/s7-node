@@ -3,3 +3,4 @@ dist/
 .corpus/
 *.tgz
 __pycache__/
+/.snap7-compat/
