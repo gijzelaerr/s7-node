@@ -8,7 +8,18 @@
 import * as net from "node:net";
 import { S7ConnectionError } from "../errors.js";
 import { Parameter, SrvArea, type SrvEvent } from "../types.js";
-import { clockOf, type JobInfo, type ServerArea, type ServerState, servePdu } from "./core.js";
+import {
+  clockOf,
+  type ItemHooks,
+  itemAreas,
+  type JobInfo,
+  type ServerArea,
+  type ServerState,
+  type SrvAccess,
+  servePdu,
+} from "./core.js";
+
+export type { SrvAccess } from "./core.js";
 import { ccBytes, dataFrame, MAX_REASSEMBLED, parseCr, readDataFrame, readTpkt } from "./session.js";
 
 export const EVC_SERVER_STARTED = 0x00000001;
@@ -22,6 +33,18 @@ export const EVC_DATA_READ = 0x00020000;
 export const EVC_DATA_WRITE = 0x00040000;
 
 const EVENT_QUEUE_CAPACITY = 1024;
+
+/** Mask kinds (`getMask`, `setMask`): the event mask filters the events callback, the log mask the queue. */
+export const MASK_EVENT = 0;
+export const MASK_LOG = 1;
+
+/**
+ * Serves a client's read or write item instead of the registered areas (Snap7's resourceless mode):
+ * a read fills DATA (for a BIT item, the whole byte at `start`; the server takes the bit), a write gets
+ * the bytes (for a BIT item, one byte holding 0 or 1). SENDER is the client's IPv4 address as a number.
+ * Returns true when it served the item, false to answer "object does not exist".
+ */
+export type RwAreaCallback = (sender: number, access: SrvAccess, data: Buffer) => boolean;
 
 /** Wire area codes of the server areas. */
 const WIRE_AREA: Record<number, number> = {
@@ -73,6 +96,10 @@ export class Server {
   private eventCallback: ((e: SrvEvent) => void) | undefined;
   private readCallback: ((e: SrvEvent) => void) | undefined;
   private readonly locked = new Set<string>();
+  private readonly waiting = new Set<() => void>();
+  private rwCallback: RwAreaCallback | undefined;
+  private eventMask = 0xffffffff;
+  private logMask = 0xffffffff;
 
   constructor(options: ServerOptions = {}) {
     this.maxClients = options.maxClients ?? 64;
@@ -153,8 +180,9 @@ export class Server {
   }
 
   /**
-   * Mark an area locked, for snap7 API compatibility. Node runs one job at a time, so a job never
-   * sees an area half written; the lock only checks that the area is registered.
+   * Hold off client reads and writes of a registered area until `unlockArea` (Snap7's `Srv_LockArea`),
+   * for example while several values of it change across awaits. Requests that address it wait, in
+   * order per client; requests to other areas go on. Locking a locked area changes nothing.
    */
   lockArea(area: SrvArea, index: number): number {
     const code = WIRE_AREA[area];
@@ -165,10 +193,14 @@ export class Server {
     return 0;
   }
 
+  /** Release an area `lockArea` locked and serve the requests that waited for it. */
   unlockArea(area: SrvArea, index: number): number {
     const code = WIRE_AREA[area];
     if (code === undefined) return 1;
-    this.locked.delete(`${code}:${index}`);
+    if (!this.locked.delete(`${code}:${index}`)) return 1;
+    const resume = [...this.waiting];
+    this.waiting.clear();
+    for (const r of resume) r();
     return 0;
   }
 
@@ -190,18 +222,24 @@ export class Server {
     return 0;
   }
 
-  setEventsCallback(callback: (e: SrvEvent) => void): number {
+  /** The function every event that passes the event mask is given to; undefined removes it. */
+  setEventsCallback(callback: ((e: SrvEvent) => void) | undefined): number {
     this.eventCallback = callback;
     return 0;
   }
 
-  setReadEventsCallback(callback: (e: SrvEvent) => void): number {
+  /** The function every data read event is given to, whatever the masks; undefined removes it. */
+  setReadEventsCallback(callback: ((e: SrvEvent) => void) | undefined): number {
     this.readCallback = callback;
     return 0;
   }
 
-  /** Kept for snap7 API compatibility; does nothing. */
-  setRwAreaCallback(_callback: (...args: unknown[]) => number): number {
+  /**
+   * Serve every read and write item with CALLBACK instead of the registered areas
+   * (`Srv_SetRWAreaCallback`); undefined goes back to the areas. Area locks do not apply while it is set.
+   */
+  setRwAreaCallback(callback: RwAreaCallback | undefined): number {
+    this.rwCallback = callback;
     return 0;
   }
 
@@ -209,12 +247,18 @@ export class Server {
     return EVENT_TEXTS[event.EvtCode] ?? `Event code: 0x${event.EvtCode.toString(16).padStart(6, "0")}`;
   }
 
+  /** The event mask (MASK_EVENT) or the log mask (MASK_LOG); both start as 0xFFFFFFFF. */
   getMask(kind: number): number {
-    if (kind === 0 || kind === 1) return 0xffffffff;
+    if (kind === MASK_EVENT) return this.eventMask;
+    if (kind === MASK_LOG) return this.logMask;
     throw new RangeError(`Invalid mask kind: ${kind}`);
   }
 
-  setMask(_kind = 0, _mask = 0): number {
+  /** Set the event or log mask: an event passes when its code and the mask share a bit. */
+  setMask(kind: number, mask: number): number {
+    if (kind === MASK_EVENT) this.eventMask = mask >>> 0;
+    else if (kind === MASK_LOG) this.logMask = mask >>> 0;
+    else throw new RangeError(`Invalid mask kind: ${kind}`);
     return 0;
   }
 
@@ -255,7 +299,7 @@ export class Server {
     return 0;
   }
 
-  private emit(code: number, sender = 0, params: number[] = [], notifyRead = false, retCode = 0): void {
+  private emit(code: number, sender = 0, params: number[] = [], retCode = 0): void {
     const event: SrvEvent = {
       EvtTime: Math.floor(Date.now() / 1000),
       EvtSender: sender,
@@ -266,11 +310,13 @@ export class Server {
       EvtParam3: params[2] ?? 0,
       EvtParam4: params[3] ?? 0,
     };
-    if (this.events.length >= EVENT_QUEUE_CAPACITY) this.events.shift();
-    this.events.push(event);
+    if ((code & this.logMask) !== 0) {
+      if (this.events.length >= EVENT_QUEUE_CAPACITY) this.events.shift();
+      this.events.push(event);
+    }
     try {
-      if (notifyRead) this.readCallback?.(event);
-      this.eventCallback?.(event);
+      if (code === EVC_DATA_READ) this.readCallback?.(event);
+      if ((code & this.eventMask) !== 0) this.eventCallback?.(event);
     } catch {
       // A callback's error must not stop the server.
     }
@@ -294,6 +340,23 @@ export class Server {
     let assembled = 0;
     const close = (): void => {
       socket.destroy();
+    };
+    // PDUs wait here, in order, while one addresses a locked area.
+    const queue: Buffer[] = [];
+    const pump = (): void => {
+      while (queue.length > 0 && !socket.destroyed) {
+        if (this.blocked(queue[0])) {
+          this.waiting.add(pump);
+          return;
+        }
+        try {
+          this.serve(state, queue.shift() as Buffer, socket, sender);
+        } catch {
+          this.emit(EVC_CLIENT_EXCEPTION, sender);
+          close();
+          return;
+        }
+      }
     };
     socket.on("data", (chunk: Buffer) => {
       stream = stream.length === 0 ? chunk : Buffer.concat([stream, chunk]);
@@ -322,7 +385,8 @@ export class Server {
           const pdu = Buffer.concat(fragments);
           fragments = [];
           assembled = 0;
-          this.serve(state, pdu, socket, sender);
+          queue.push(pdu);
+          pump();
         }
       } catch {
         this.emit(EVC_CLIENT_EXCEPTION, sender);
@@ -331,24 +395,39 @@ export class Server {
     });
     socket.on("error", () => undefined);
     socket.on("close", () => {
+      this.waiting.delete(pump);
       this.sockets.delete(socket);
       this.emit(EVC_CLIENT_DISCONNECTED, sender);
     });
   }
 
+  /** Whether PDU addresses a locked area (and so waits). */
+  private blocked(pdu: Buffer): boolean {
+    if (this.locked.size === 0 || this.rwCallback !== undefined) return false;
+    return itemAreas(pdu).some(([code, index]) => this.locked.has(`${code}:${index}`));
+  }
+
   private serve(state: ServerState, pdu: Buffer, socket: net.Socket, sender: number): void {
     state.cpu = this.cpu;
     const info: JobInfo = { func: 0 };
+    const events: number[][] = [];
+    const rw = this.rwCallback;
+    const hooks: ItemHooks = {
+      after: (a) => {
+        if (a.result === 0xff) {
+          events.push([a.write ? EVC_DATA_WRITE : EVC_DATA_READ, SRV_AREA[a.area] ?? 0, a.index, a.start, a.size]);
+        }
+      },
+    };
+    if (rw !== undefined) hooks.rw = (a, data) => rw(sender, a, data);
+    state.hooks = hooks;
     const replies = servePdu(clockOf(new Date()), state, pdu, info);
+    state.hooks = undefined;
     this.cpu = state.cpu;
+    for (const [code, ...params] of events) this.emit(code, sender, params);
     for (const r of replies) {
       const frame = dataFrame(r);
       if (frame !== undefined) socket.write(frame);
-    }
-    if ((info.func === 0x04 || info.func === 0x05) && info.area !== undefined && info.result === 0xff) {
-      const params = [SRV_AREA[info.area] ?? 0, info.index ?? 0, info.start ?? 0, info.size ?? 0];
-      if (info.func === 0x04) this.emit(EVC_DATA_READ, sender, params, true);
-      else this.emit(EVC_DATA_WRITE, sender, params);
     }
   }
 }

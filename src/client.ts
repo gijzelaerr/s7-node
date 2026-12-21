@@ -1049,20 +1049,13 @@ export class Client {
     return this.protocol.parseGetBlockInfoResponse(response);
   }
 
-  /** Block information from the header of uploaded block bytes (`get_pg_block_info`). */
-  getPgBlockInfo(data: Uint8Array): Partial<BlockInfo> {
-    if (data.length < 36) return {};
-    const b = Buffer.from(data);
-    return {
-      BlkType: b[5],
-      BlkNumber: b.readUInt16BE(6),
-      BlkLang: b[4],
-      MC7Size: b.readUInt32BE(8),
-      LoadSize: b.readUInt32BE(12),
-      SBBLength: b.readUInt32BE(28),
-      CheckSum: b.readUInt16BE(32),
-      Version: b[34],
-    };
+  /**
+   * The block info of a whole block as `fullUpload` returns it, without a PLC (native Snap7's
+   * `Cli_GetPgBlockInfo`; `pgBlockInfo` without a client). Throws S7ProtocolError for bytes that are
+   * not a whole block.
+   */
+  getPgBlockInfo(data: Uint8Array): BlockInfo {
+    return pgBlockInfo(data);
   }
 
   private async uploadBlock(typeCode: number, blockNum: number, includeBlockHeader: boolean): Promise<Buffer> {
@@ -1381,4 +1374,39 @@ function writeFormat(b: Buffer, at: number, format: string, v: number): void {
     default:
       b.writeUInt8(v, at);
   }
+}
+
+/**
+ * The block info of a whole block, without a PLC (native Snap7's `Cli_GetPgBlockInfo`): the 36-byte
+ * compact header, whose load size must equal the block's length, the MC7 code and the 56-byte footer
+ * with the author, family and name (8 bytes each). BlkType and SubBlkType are both the header's
+ * sub-block type (0x0A for a DB), as Snap7 reports it; CheckSum and Version are 0, as Snap7 leaves
+ * them; the dates are the header's raw six bytes.
+ */
+export function pgBlockInfo(data: Uint8Array): BlockInfo {
+  const b = Buffer.from(data);
+  if (b.length < 36) throw new S7ProtocolError(`A block has a 36-byte header: ${b.length} bytes`);
+  const load = b.readUInt32BE(8);
+  if (load !== b.length) throw new S7ProtocolError(`Block header gives a load size of ${load} for ${b.length} bytes`);
+  const mc7 = b.readUInt16BE(34);
+  if (36 + mc7 + 56 > b.length) throw new S7ProtocolError(`MC7 code of ${mc7} bytes leaves no room for the footer`);
+  const footer = b.length - 56;
+  return {
+    BlkType: b[5],
+    SubBlkType: b[5],
+    BlkNumber: b.readUInt16BE(6),
+    BlkLang: b[4],
+    BlkFlags: b[3],
+    MC7Size: mc7,
+    LoadSize: load,
+    LocalData: b.readUInt16BE(32),
+    SBBLength: b.readUInt16BE(28),
+    CheckSum: 0,
+    Version: 0,
+    CodeDate: Buffer.from(b.subarray(16, 22)),
+    IntfDate: Buffer.from(b.subarray(22, 28)),
+    Author: Buffer.from(b.subarray(footer + 20, footer + 28)),
+    Family: Buffer.from(b.subarray(footer + 28, footer + 36)),
+    Header: Buffer.from(b.subarray(footer + 36, footer + 44)),
+  };
 }

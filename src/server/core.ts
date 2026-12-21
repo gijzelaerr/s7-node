@@ -53,6 +53,35 @@ export interface ServerState {
   mem: ServerArea[];
   upload?: Upload;
   download?: Download;
+  /** Called for each read or write item. */
+  hooks?: ItemHooks;
+}
+
+/**
+ * One item a client read or wrote, or tried to: the wire area code, the DB number (0 for the other
+ * areas), the first byte, the bit of a BIT item, the size in bytes, the word length and the item's
+ * return code (0xFF: success).
+ */
+export interface SrvAccess {
+  write: boolean;
+  area: number;
+  index: number;
+  start: number;
+  bit: number;
+  size: number;
+  wordLen: number;
+  result: number;
+}
+
+/**
+ * The calls the job handling makes for each read or write item. `rw`, when set, serves the items
+ * instead of the areas: a read fills DATA (for a BIT item, the whole byte at `start`), a write gets
+ * the bytes (for a BIT item, one byte holding 0 or 1); false answers "object does not exist".
+ * `after` sees each answered item.
+ */
+export interface ItemHooks {
+  rw?: (access: SrvAccess, data: Buffer) => boolean;
+  after?: (access: SrvAccess) => void;
 }
 
 /** What one job did, for the server's event log and callbacks. */
@@ -133,6 +162,48 @@ function parseSpec(b: Uint8Array): Spec | undefined {
 
 const DEFAULT_SPEC: Spec = { wordLen: 0, count: 0, db: 0, area: 0x84, start: 0, bit: 0 };
 
+const accessOf = (spec: Spec, write: boolean, size: number, result: number): SrvAccess => ({
+  write,
+  area: spec.area,
+  index: spec.db,
+  start: spec.start,
+  bit: spec.bit,
+  size,
+  wordLen: spec.wordLen,
+  result,
+});
+
+function readItem(mem: ServerArea[], h: ItemHooks | undefined, spec: Spec): [number, Buffer] {
+  const count = byteCount(spec.wordLen, spec.count);
+  let r: [number, Buffer];
+  if (h?.rw !== undefined) {
+    if (count > 65535) r = [0x05, Buffer.alloc(0)];
+    else {
+      const data = Buffer.alloc(count);
+      r = h.rw(accessOf(spec, false, count, 0xff), data) ? [0xff, data] : [0x0a, Buffer.alloc(0)];
+    }
+  } else r = readArea(mem, spec.area, spec.db, spec.start, count);
+  h?.after?.(accessOf(spec, false, count, r[0]));
+  return r;
+}
+
+function writeOne(mem: ServerArea[], h: ItemHooks | undefined, spec: Spec, w: Buffer): number {
+  const isBit = spec.wordLen === 0x01;
+  let rc: number;
+  if (h?.rw !== undefined) {
+    if (isBit && w.length === 0) rc = 0x07;
+    else {
+      const data = isBit ? Buffer.from([w[0] & 1]) : Buffer.from(w);
+      rc = h.rw(accessOf(spec, true, data.length, 0xff), data) ? 0xff : 0x0a;
+    }
+  } else
+    rc = isBit
+      ? writeBit(mem, spec.area, spec.db, spec.start, spec.bit, w)
+      : writeItem(mem, spec.area, spec.db, spec.start, w);
+  h?.after?.(accessOf(spec, true, isBit ? 1 : w.length, rc));
+  return rc;
+}
+
 function byteCount(wordLen: number, count: number): number {
   if ([0x1d, 0x1c, 0x04, 0x05].includes(wordLen)) return count * 2;
   if ([0x06, 0x08, 0x07].includes(wordLen)) return count * 4;
@@ -195,8 +266,8 @@ function ackData(sequence: number, parameters: ArrayLike<number>, data: ArrayLik
 
 const bitOf = (b: number, bit: number): number => (b >> bit) & 1;
 
-function readItemBytes(mem: ServerArea[], spec: Spec, last: boolean): number[] | undefined {
-  const [rc, data] = readArea(mem, spec.area, spec.db, spec.start, byteCount(spec.wordLen, spec.count));
+function readItemBytes(mem: ServerArea[], h: ItemHooks | undefined, spec: Spec, last: boolean): number[] | undefined {
+  const [rc, data] = readItem(mem, h, spec);
   if (rc !== 0xff) return [rc, 0, 0, 0];
   if (spec.wordLen === 0x01) {
     const v = data.length > 0 ? bitOf(data[0], spec.bit) : 0;
@@ -206,7 +277,7 @@ function readItemBytes(mem: ServerArea[], spec: Spec, last: boolean): number[] |
   return [0xff, 0x04, ...be16(data.length * 8), ...data, ...(!last && data.length % 2 === 1 ? [0] : [])];
 }
 
-function handleRead(mem: ServerArea[], r: Request, info: JobInfo): Buffer {
+function handleRead(mem: ServerArea[], h: ItemHooks | undefined, r: Request, info: JobInfo): Buffer {
   const p = r.parameters;
   if (p.length >= 14 && p[1] > 1) {
     const specs = specChunks(p[1], p.subarray(2))
@@ -214,7 +285,7 @@ function handleRead(mem: ServerArea[], r: Request, info: JobInfo): Buffer {
       .filter((s): s is Spec => s !== undefined);
     const out: number[] = [];
     for (let i = 0; i < specs.length; i++) {
-      const item = readItemBytes(mem, specs[i], i === specs.length - 1);
+      const item = readItemBytes(mem, h, specs[i], i === specs.length - 1);
       if (item === undefined) return errorReply(r.sequence, 0x8000);
       out.push(...item);
     }
@@ -224,7 +295,7 @@ function handleRead(mem: ServerArea[], r: Request, info: JobInfo): Buffer {
   const spec = p.length >= 14 ? parseSpec(p.subarray(2, 14)) : undefined;
   if (spec === undefined) return errorReply(r.sequence, 0x8001);
   const size = byteCount(spec.wordLen, spec.count);
-  const [rc, raw] = readArea(mem, spec.area, spec.db, spec.start, size);
+  const [rc, raw] = readItem(mem, h, spec);
   Object.assign(info, { area: spec.area, index: spec.db, start: spec.start, size, result: rc });
   const isBit = spec.wordLen === 0x01;
   const data = isBit && rc === 0xff ? (raw.length > 0 ? Buffer.from([bitOf(raw[0], spec.bit)]) : Buffer.alloc(0)) : raw;
@@ -234,7 +305,7 @@ function handleRead(mem: ServerArea[], r: Request, info: JobInfo): Buffer {
   return ackData(r.sequence, [0x04, 0x01], [rc, ts, ...be16(len), ...data]);
 }
 
-function handleWrite(mem: ServerArea[], r: Request, info: JobInfo): Buffer {
+function handleWrite(mem: ServerArea[], h: ItemHooks | undefined, r: Request, info: JobInfo): Buffer {
   const p = r.parameters;
   if (p.length >= 14 && p[1] > 1) {
     const specs = specChunks(p[1], p.subarray(2)).map((c) => parseSpec(c) ?? DEFAULT_SPEC);
@@ -256,11 +327,7 @@ function handleWrite(mem: ServerArea[], r: Request, info: JobInfo): Buffer {
         rcs.push(0x07);
         return;
       }
-      rcs.push(
-        spec.wordLen === 0x01
-          ? writeBit(mem, spec.area, spec.db, spec.start, spec.bit, w)
-          : writeItem(mem, spec.area, spec.db, spec.start, w),
-      );
+      rcs.push(writeOne(mem, h, spec, w));
     });
     return ackData(r.sequence, [0x05, specs.length & 0xff], rcs);
   }
@@ -268,10 +335,7 @@ function handleWrite(mem: ServerArea[], r: Request, info: JobInfo): Buffer {
   if (spec === undefined) return errorReply(r.sequence, 0x8001);
   const w = sectionData(r.data);
   if (w.length === 0) return errorReply(r.sequence, 0x8001);
-  const rc =
-    spec.wordLen === 0x01
-      ? writeBit(mem, spec.area, spec.db, spec.start, spec.bit, w)
-      : writeItem(mem, spec.area, spec.db, spec.start, w);
+  const rc = writeOne(mem, h, spec, w);
   Object.assign(info, { area: spec.area, index: spec.db, start: spec.start, size: w.length, result: rc });
   return ackData(r.sequence, [0x05, 0x01], [rc]);
 }
@@ -773,9 +837,9 @@ export function handlePdu(
     case 0xf0:
       return handleSetup(r);
     case 0x04:
-      return handleRead(s.mem, r, info);
+      return handleRead(s.mem, s.hooks, r, info);
     case 0x05:
-      return handleWrite(s.mem, r, info);
+      return handleWrite(s.mem, s.hooks, r, info);
     case 0x28:
       if (controlStarts(r.parameters)) s.cpu = 8;
       return ackData(r.sequence, [0x28], []);
@@ -825,4 +889,15 @@ export function clockOf(date: Date): ServerClock {
     millisecond: date.getMilliseconds(),
     weekday: date.getDay() + 1,
   };
+}
+
+/** The areas (wire code, DB number) a read or write job's items address, for the area locks; empty for others. */
+export function itemAreas(pdu: Buffer): Array<[number, number]> {
+  const r = parseRequest(pdu);
+  if (r === undefined || r.pduType === 0x07 || r.parameters.length < 14) return [];
+  if (r.parameters[0] !== 0x04 && r.parameters[0] !== 0x05) return [];
+  return specChunks(Math.max(1, r.parameters[1]), r.parameters.subarray(2))
+    .map(parseSpec)
+    .filter((s): s is Spec => s !== undefined)
+    .map((s) => [s.area, s.db]);
 }
