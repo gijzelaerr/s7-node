@@ -21,7 +21,8 @@ Everything python-snap7 ships, with the same operations under camelCase names:
 - `Client`: area, typed, tag, multi-variable and optimized reads and writes, SZL and the typed SZL records, CPU
   state and control, clock, block lists and information, upload and download, block deletion, the diagnostic
   buffer, force table, routed connections, session passwords, auto-reconnect, heartbeat and rate limiting.
-- `Server`: the emulator, with shared area buffers, read-only areas, events and callbacks.
+- `Server`: the emulator, with shared area buffers, read-only areas, and native Snap7's events, masks, area locks,
+  read/write area callback and client limit.
 - `Logo` (VM addresses such as `V10.3` and `VW20`), `Partner` (BSEND/BRCV and USEND/URCV, active and passive),
   `PPIClient` (over any serial stream) and `discovery` (over any raw Ethernet link).
 - `util`, `DB` and `Row`: python-snap7's byte getters and setters and DB specification rows.
