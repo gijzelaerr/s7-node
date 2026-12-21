@@ -27,9 +27,18 @@ Everything python-snap7 ships, with the same operations under camelCase names:
 - `util`, `DB` and `Row`: python-snap7's byte getters and setters and DB specification rows.
 - `s7-cli`, the command-line contract of s7-lean ([docs/CLI.md](https://github.com/gijzelaerr/s7-lean/blob/main/docs/CLI.md)).
 
-All 56 decoder kinds of the conformance corpus pass. Not on npm yet.
+All 56 decoder kinds of the conformance corpus pass. Not on npm yet; [docs/releasing.md](docs/releasing.md)
+describes how a release gets there.
 
 ## Install
+
+Once it is released:
+
+```console
+npm install @gijzelaerr/s7
+```
+
+From a checkout:
 
 ```console
 npm install
