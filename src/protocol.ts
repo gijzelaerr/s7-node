@@ -53,6 +53,20 @@ export const S7UserDataSubfunction = {
 } as const;
 
 /** USER_DATA services that may be acknowledged with return code 0x0A and no data (set clock, session passwords). */
+/**
+ * `mc7_code`: the MC7 code of an uploaded block, the bytes after its 36-byte compact header, as many as the header
+ * declares (a footer follows them).
+ */
+export function mc7Code(block: Uint8Array): Buffer {
+  if (block.length < 36)
+    throw new S7ProtocolError(`Uploaded block is shorter than its 36-byte header: ${block.length} bytes`);
+  const size = (block[34]! << 8) | block[35]!;
+  if (36 + size > block.length) {
+    throw new S7ProtocolError(`Uploaded block declares ${size} bytes of MC7 code but holds ${block.length - 36}`);
+  }
+  return Buffer.from(block.subarray(36, 36 + size));
+}
+
 export function supportsNullAck(group: number, subfunction: number): boolean {
   return (
     (group === S7UserDataGroup.TIME && subfunction === S7UserDataSubfunction.SET_CLOCK) ||

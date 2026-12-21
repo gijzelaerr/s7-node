@@ -2,6 +2,16 @@
 
 ## Unreleased
 
+- Server: SZL 0x0000 lists its IDs with the SZL header and SZL 0x00A0 returns one diagnostic buffer entry, as
+  native Snap7's client expects.
+- Server: an uploaded block ends with Snap7's 56-byte footer, so Snap7's `Cli_GetPgBlockInfo` and `Cli_Download`
+  accept it, and a downloaded block (header, MC7 code, footer) stores its MC7 code, so an upload downloads back.
+  A download of plain bytes is stored as before.
+- `Client.upload` returns the MC7 code the block header declares; `Client.readSzlList` returns the SZL IDs without
+  the SZL header, as python-snap7 does.
+- `integration/snap7_compat.py` (in CI) runs native Snap7's client against the Node server and `s7-cli` against
+  Snap7's server.
+
 ## 0.1.0 (2026-12-21)
 
 - The classic S7 port of python-snap7: client, server emulator, LOGO!, Partner, PPI, PN-DCP discovery, read

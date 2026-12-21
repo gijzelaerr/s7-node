@@ -18,6 +18,7 @@ import {
   S7UserDataGroup,
   S7UserDataSubfunction,
   getReturnCodeDescription,
+  mc7Code,
   type PlcDateTime,
   type S7Response,
 } from "./protocol.js";
@@ -39,6 +40,7 @@ import {
   parseDiagnosticBuffer,
   parseOrderCodeSzl,
   parseProtectionSzl,
+  szlListIds,
   type DiagnosticEntry,
 } from "./szl.js";
 import { Tag, decodeTag, encodeTag, type TagValue } from "./tags.js";
@@ -1095,9 +1097,9 @@ export class Client {
     return Buffer.concat(parts);
   }
 
-  /** Upload a DB's data. */
+  /** Upload a DB's MC7 code: as many bytes after the block header as it declares, as python-snap7's `upload`. */
   async upload(blockNum: number): Promise<Buffer> {
-    return this.instrumented("upload", () => this.uploadBlock(0x41, blockNum, false));
+    return this.instrumented("upload", async () => mc7Code(await this.uploadBlock(0x41, blockNum, true)));
   }
 
   /** Upload a whole block, header included: the bytes and their length. */
@@ -1237,9 +1239,9 @@ export class Client {
     return { Header: { LengthDR: data.length, NDR: 1 }, Data: data };
   }
 
-  /** The SZL ids the CPU offers (SZL 0x0000). */
+  /** The SZL ids the CPU offers (SZL 0x0000), two bytes each, without the SZL header, as python-snap7. */
   async readSzlList(): Promise<Buffer> {
-    return (await this.readSzl(0, 0)).Data;
+    return szlListIds((await this.readSzl(0, 0)).Data);
   }
 
   async getCpuInfo(): Promise<S7CpuInfo> {

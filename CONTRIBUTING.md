@@ -9,6 +9,7 @@ npm test
 python -m pip install "python-snap7 @ git+https://github.com/gijzelaerr/python-snap7@$(cat SNAP7_PIN)"
 python integration/request_vectors.py --check
 python integration/run.py
+python integration/snap7_compat.py   # Linux and macOS: against native Snap7 (needs git and a C++ compiler)
 ```
 
 ## Conformance corpus

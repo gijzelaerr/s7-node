@@ -48,6 +48,9 @@ jobs:
         run: python integration/request_vectors.py --check
       - name: The client, s7-cli, server and Partner against python-snap7
         run: python integration/run.py
+      - name: Snap7's client against the Node server, s7-cli against Snap7's server
+        if: runner.os == 'Linux' && matrix.node == '24'
+        run: python integration/snap7_compat.py
       - name: Fetch the conformance corpus at CORPUS_PIN
         run: |
           git clone --quiet https://github.com/gijzelaerr/s7-lean .corpus

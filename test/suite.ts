@@ -113,7 +113,12 @@ export function clientSuite(name: string, address: () => { host: string; port: n
       assert.ok(clock.year >= 2024);
       assert.ok((await c.getCpuInfo()).ModuleTypeName.length > 0);
       assert.ok((await c.getOrderCode()).OrderCode.length > 0);
-      assert.ok((await c.readSzlList()).length > 0);
+      const ids = await c.readSzlList();
+      assert.equal(ids.length, 14);
+      assert.ok(Array.from({ length: 7 }, (_, i) => ids.readUInt16BE(2 * i)).includes(0x00a0));
+      const diagnostic = await c.readDiagnosticBuffer();
+      assert.equal(diagnostic.length, 1);
+      assert.equal(diagnostic[0]!.event_id, 0x4302);
       const blocks = await c.listBlocks();
       assert.ok(blocks.DBCount >= 3);
       assert.deepEqual((await c.listBlocksOfType(Block.DB, 100)).slice(0, 3), [1, 2, 3]);
@@ -129,10 +134,18 @@ export function clientSuite(name: string, address: () => { host: string; port: n
     try {
       const data = await c.upload(3);
       assert.equal(data.length, 100);
+      // Snap7's block layout: 36-byte header, the MC7 code, a 56-byte footer.
       const [block, size] = await c.fullUpload(Block.DB, 1);
       assert.equal(size, block.length);
-      assert.deepEqual(block.subarray(block.length - 1024), AREAS.db1());
-      // The emulators store the downloaded bytes as they are, and only into a registered DB that holds them.
+      assert.equal(block.length, 36 + 1024 + 56);
+      assert.deepEqual(block.subarray(36, 36 + 1024), AREAS.db1());
+      assert.deepEqual(await c.upload(1), AREAS.db1());
+      // An uploaded block downloads back: only its MC7 code is stored.
+      const after = await c.dbRead(2, 1024, 8);
+      await c.download(block, 2);
+      assert.deepEqual(await c.dbRead(2, 0, 1024), AREAS.db1());
+      assert.deepEqual(await c.dbRead(2, 1024, 8), after);
+      // Other bytes are stored as they are, and only into a registered DB that holds them.
       const raw = Buffer.from(Array.from({ length: 600 }, (_, i) => (i * 3) & 0xff));
       await c.download(raw, 2);
       assert.deepEqual(await c.dbRead(2, 0, 600), raw);

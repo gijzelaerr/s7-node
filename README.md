@@ -82,9 +82,13 @@ example a `SerialPort` of the `serialport` package) and `discovery.discover` a `
 ```console
 npm test                                    # build, unit tests, loopback tests, python-snap7 request vectors
 python integration/run.py                   # against python-snap7: emulator, s7-cli contract, server and Partner interop
+python integration/snap7_compat.py          # Linux/macOS: native Snap7's client vs the Node server, s7-cli vs Snap7's server
 git clone https://github.com/gijzelaerr/s7-lean .corpus && git -C .corpus checkout "$(cat CORPUS_PIN)"
 python .corpus/integration/conformance.py check-oracle --kinds "$(cat CORPUS_KINDS)" node dist/bin/s7-decode-oracle.js
 ```
+
+`integration/snap7_compat.py` clones [Snap7](https://github.com/davenardella/snap7) at a pinned revision and builds
+it with the harness in `integration/native_snap7/` (needs git and a C++ compiler); every check must pass.
 
 `SNAP7_PIN` names the python-snap7 commit CI installs; `integration/request_vectors.py` records its request bytes.
 `CORPUS_PIN` names the s7-lean commit and `CORPUS_KINDS` the corpus kinds the oracle answers.
