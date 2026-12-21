@@ -1,6 +1,6 @@
 {
   "name": "@gijzelaerr/s7",
-  "version": "0.1.0-dev",
+  "version": "0.1.0",
   "description": "Classic Siemens S7 protocol (S7-300/400, PUT/GET on S7-1200/1500) for Node.js in native TypeScript, ported from python-snap7",
   "license": "MIT",
   "author": "Gijs Molenaar",
