@@ -5,7 +5,7 @@
  */
 
 import { S7ProtocolError } from "./errors.js";
-import type { S7CpInfo, S7CpuInfo, S7OrderCode, S7Protection } from "./types.js";
+import type { ProcessImagePartition, S7CpInfo, S7CpuInfo, S7OrderCode, S7Protection } from "./types.js";
 import { checkDateTime, type S7DateTime } from "./util/values.js";
 
 const u16 = (d: Uint8Array, o: number): number => (d[o] ?? 0) * 256 + (d[o + 1] ?? 0);
@@ -231,4 +231,24 @@ export function parseDiagnosticBuffer(raw: Uint8Array): DiagnosticEntry[] {
     });
   }
   return entries;
+}
+
+/**
+ * `parse_process_image_partitions_szl`: the records of an SZL 0x0025, 0x0125 or 0x0225 reply, after its header
+ * (`LENTHDR` 4, `N_DR`): partition, usage, OB and a reserved byte, which is not read.
+ */
+export function processImagePartitions(d: Uint8Array): ProcessImagePartition[] {
+  if (d.length < 4) throw new S7ProtocolError(`SZL 0x0025 reply too short for its header: ${d.length} bytes`);
+  const recordLength = u16(d, 0);
+  const recordCount = u16(d, 2);
+  if (recordLength !== 4) throw new S7ProtocolError(`SZL 0x0025 record length is ${recordLength}, expected 4`);
+  const end = 4 + recordCount * 4;
+  if (d.length < end) {
+    throw new S7ProtocolError(
+      `SZL 0x0025 announces ${recordCount} records but holds ${Math.floor((d.length - 4) / 4)}`,
+    );
+  }
+  const out: ProcessImagePartition[] = [];
+  for (let at = 4; at < end; at += 4) out.push({ partition: d[at]!, usage: d[at + 1]!, ob: d[at + 2]! });
+  return out;
 }
