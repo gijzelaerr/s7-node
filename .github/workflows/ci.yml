@@ -23,9 +23,8 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
         node: ["22", "24"]
-        include:
-          - os: macos-latest
-            node: "24"
+        # The account runs at most five macOS jobs at once: pushes to main skip macOS, which the pull request already ran.
+        include: ${{ github.event_name == 'push' && fromJSON('[]') || fromJSON('[{"os":"macos-latest","node":"24"}]') }}
     defaults:
       run:
         shell: bash
