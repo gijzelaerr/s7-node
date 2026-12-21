@@ -34,6 +34,7 @@ import {
 } from "./optimizer.js";
 import {
   diagnosticBufferRecords,
+  processImagePartitions,
   parseCpInfoSzl,
   parseCpuInfoSzl,
   parseCpuStateSzl,
@@ -51,7 +52,7 @@ import {
   WordLen,
   type BlockInfo,
   type BlocksList,
-  type ForceEntry,
+  type ProcessImagePartition,
   type S7CpInfo,
   type S7CpuInfo,
   type S7OrderCode,
@@ -135,20 +136,6 @@ class Mutex {
 }
 
 const sleep = (seconds: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, seconds * 1000));
-
-/** `_parse_force_szl`: 8-byte records of area, byte, bit and value. */
-export function parseForceSzl(raw: Uint8Array): ForceEntry[] {
-  const out: ForceEntry[] = [];
-  for (let at = 0; at + 8 <= raw.length; at += 8) {
-    out.push({
-      area: raw[at] * 256 + raw[at + 1],
-      byteOffset: raw[at + 2] * 256 + raw[at + 3],
-      bit: raw[at + 4],
-      value: raw[at + 5] !== 0,
-    });
-  }
-  return out;
-}
 
 /** An S7 client for S7-300/400 and PUT/GET access on S7-1200/1500. */
 export class Client {
@@ -1290,17 +1277,16 @@ export class Client {
     await this.writeArea(area, 0, byteOffset, current);
   }
 
-  /** The force table (SZL 0x0025), empty when the CPU does not offer it. */
-  async readForceTable(): Promise<ForceEntry[]> {
-    this.requireConnected();
-    let szl: S7SZL;
-    try {
-      szl = await this.readSzl(0x0025, 0);
-    } catch (e) {
-      if (e instanceof S7ProtocolError) return [];
-      throw e;
+  /**
+   * Which process image partitions are assigned to which OBs: SZL 0x0025, or SZL 0x0225 for one OB
+   * (`read_process_image_partitions`). S7-300/S7-400 CPUs answer it; S7-1200/S7-1500 CPUs refuse it.
+   */
+  async readProcessImagePartitions(ob?: number): Promise<ProcessImagePartition[]> {
+    if (ob !== undefined && !(Number.isInteger(ob) && ob >= 0 && ob <= 0xffff)) {
+      throw new RangeError(`OB number ${ob} is out of range`);
     }
-    return parseForceSzl(szl.Data);
+    const szl = ob === undefined ? await this.readSzl(0x0025, 0) : await this.readSzl(0x0225, ob);
+    return processImagePartitions(szl.Data);
   }
 
   // ---- security ----

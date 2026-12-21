@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Breaking: `Client.readForceTable`, `parseForceSzl` and `ForceEntry` are gone. SZL 0x0025 is not a force table:
+  Siemens defines it as the assignment of process image partitions to OBs, with 4-byte records, and no S7 CPU reports
+  forced bits through an SZL. `Client.readProcessImagePartitions(ob?)` (SZL 0x0025, or 0x0225 for one OB) and
+  `szl.processImagePartitions` read it as python-snap7's `read_process_image_partitions` does, and reject with
+  `S7ProtocolError` when the CPU refuses it, as S7-1200 and S7-1500 CPUs do.
 - `getPgBlockInfo` (and the new `pgBlockInfo` export) reads native Snap7's `Cli_GetPgBlockInfo` layout: the header's
   flags, language, sub-block type, dates, local data and SBB lengths and the footer's author, family and name. It
   returns a whole `BlockInfo` and throws `S7ProtocolError` for bytes that are not a whole block, where it returned

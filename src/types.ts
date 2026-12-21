@@ -193,10 +193,18 @@ export interface S7Protection {
   anl_sch: number;
 }
 
-/** One forced value. */
-export interface ForceEntry {
-  area: number;
-  byteOffset: number;
-  bit: number;
-  value: boolean;
+/**
+ * One record of SZL 0x0025, "assignment of process image partitions to OBs" (Siemens, S7-300/S7-400 system status
+ * list). SZL 0x0025 is not a force table: no S7 CPU reports forced bits through an SZL.
+ */
+export interface ProcessImagePartition {
+  /** Process image partition number (0 is OB 1's). */
+  partition: number;
+  /**
+   * `PPI_use`: bit 0 inputs and bit 1 outputs are updated by the system for the OB, bit 2 inputs and bit 3 outputs
+   * by SYNC_PI/SYNC_PO in a clock-synchronous interrupt OB.
+   */
+  usage: number;
+  /** The OB the partition is assigned to. */
+  ob: number;
 }
