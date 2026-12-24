@@ -509,7 +509,7 @@ export class Client {
     try {
       return await conn.receiveData();
     } catch (e) {
-      if (e instanceof S7TimeoutError) conn.connected = false;
+      if (e instanceof S7TimeoutError) conn.fail();
       throw e;
     }
   }

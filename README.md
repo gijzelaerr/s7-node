@@ -89,6 +89,14 @@ python .corpus/integration/conformance.py check-oracle --kinds "$(cat CORPUS_KIN
 `integration/snap7_compat.py` clones [Snap7](https://github.com/davenardella/snap7) at a pinned revision and builds
 it with the harness in `integration/native_snap7/` (needs git and a C++ compiler); every check must pass.
 
+`integration/stress.py` puts the client behind a proxy that delays, drops, repeats and damages the replies of the
+python-snap7 emulator, and checks that it never hangs, crashes or returns data of the wrong size, and that it recovers
+(CI runs it once a week, not on pull requests):
+
+```console
+python integration/stress.py -- node dist/test/stress.js
+```
+
 `SNAP7_PIN` names the python-snap7 commit CI installs; `integration/request_vectors.py` records its request bytes.
 `CORPUS_PIN` names the s7-lean commit and `CORPUS_KINDS` the corpus kinds the oracle answers.
 
