@@ -12,7 +12,8 @@ python-snap7's.
 
 > [!WARNING]
 > This is an unofficial implementation, not a Siemens product, and it has been tested against the
-> python-snap7 emulator only. Use it only with an isolated, non-safety-critical controller.
+> python-snap7 emulator and, for reads only, against real S7-1200 and S7-1500 CPUs. Use it only with an
+> isolated, non-safety-critical controller.
 
 ## Status
 
@@ -20,7 +21,7 @@ Everything python-snap7 ships, with the same operations under camelCase names:
 
 - `Client`: area, typed, tag, multi-variable and optimized reads and writes, SZL and the typed SZL records, CPU
   state and control, clock, block lists and information, upload and download, block deletion, the diagnostic
-  buffer, force table, routed connections, session passwords, auto-reconnect, heartbeat and rate limiting.
+  buffer, process image partitions, routed connections, session passwords, auto-reconnect, heartbeat and rate limiting.
 - `Server`: the emulator, with shared area buffers, read-only areas, and native Snap7's events, masks, area locks,
   read/write area callback and client limit.
 - `Logo` (VM addresses such as `V10.3` and `VW20`), `Partner` (BSEND/BRCV and USEND/URCV, active and passive),
@@ -28,12 +29,9 @@ Everything python-snap7 ships, with the same operations under camelCase names:
 - `util`, `DB` and `Row`: python-snap7's byte getters and setters and DB specification rows.
 - `s7-cli`, the command-line contract of s7-lean ([docs/CLI.md](https://github.com/gijzelaerr/s7-lean/blob/main/docs/CLI.md)).
 
-All 56 decoder kinds of the conformance corpus pass. Not on npm yet; [docs/releasing.md](docs/releasing.md)
-describes how a release gets there.
+All 56 decoder kinds of the conformance corpus pass.
 
 ## Install
-
-Once it is released:
 
 ```console
 npm install @gijzelaerr/s7
