@@ -6,8 +6,11 @@
 import { Socket, connect as netConnect } from "node:net";
 import type { Duplex } from "node:stream";
 import { S7ConnectionError, S7TimeoutError } from "./errors.js";
-import { TPDUSize, buildCotpCr, buildCotpDt, buildTpkt, parseCotpCc, parseCotpData } from "./iso.js";
+import { TPDUSize, buildCotpCr, buildCotpDt, buildTpkt, isLastDataUnit, parseCotpCc, parseCotpData } from "./iso.js";
 import { parseSubnetId, routingAddress, type RoutingTarget } from "./routing.js";
+
+/** The most bytes one S7 PDU may be reassembled from (a PDU length is a 16-bit number). */
+const MAX_REASSEMBLED = 0xffff;
 
 /** A byte stream over a socket (or any duplex stream, such as a serial port) with exact, time-limited reads. */
 export class SocketReader {
@@ -17,24 +20,34 @@ export class SocketReader {
   private ended = false;
   private error: Error | undefined;
 
+  private readonly onData = (chunk: Buffer): void => {
+    this.chunks.push(chunk);
+    this.buffered += chunk.length;
+    this.wake();
+  };
+  private readonly onEnd = (): void => {
+    this.ended = true;
+    this.wake();
+  };
+  private readonly onError = (e: Error): void => {
+    this.error = e;
+    this.wake();
+  };
+
   constructor(readonly socket: Duplex) {
-    socket.on("data", (chunk: Buffer) => {
-      this.chunks.push(chunk);
-      this.buffered += chunk.length;
-      this.wake();
-    });
-    socket.on("end", () => {
-      this.ended = true;
-      this.wake();
-    });
-    socket.on("close", () => {
-      this.ended = true;
-      this.wake();
-    });
-    socket.on("error", (e: Error) => {
-      this.error = e;
-      this.wake();
-    });
+    socket.on("data", this.onData);
+    socket.on("end", this.onEnd);
+    socket.on("close", this.onEnd);
+    socket.on("error", this.onError);
+  }
+
+  /** Stop reading and leave the stream to its owner. */
+  detach(): void {
+    this.socket.off("data", this.onData);
+    this.socket.off("end", this.onEnd);
+    this.socket.off("close", this.onEnd);
+    this.socket.off("error", this.onError);
+    this.onEnd();
   }
 
   private wake(): void {
@@ -61,7 +74,9 @@ export class SocketReader {
   async readExact(n: number, timeout: number): Promise<Buffer> {
     const deadline = Date.now() + timeout * 1000;
     while (this.buffered < n) {
-      if (this.error !== undefined) throw new S7ConnectionError(`Receive failed: ${this.error.message}`);
+      if (this.error !== undefined) {
+        throw new S7ConnectionError(`Receive failed: ${this.error.message}`, undefined, { cause: this.error });
+      }
       if (this.ended) throw new S7ConnectionError("Connection closed by peer");
       const remaining = deadline - Date.now();
       if (remaining <= 0) throw new S7TimeoutError("Receive timeout");
@@ -178,7 +193,9 @@ export class ISOTCPConnection {
     } catch (e) {
       await this.disconnect();
       if (e instanceof S7ConnectionError || e instanceof S7TimeoutError) throw e;
-      throw new S7ConnectionError(`Connection failed: ${e instanceof Error ? e.message : String(e)}`);
+      throw new S7ConnectionError(`Connection failed: ${e instanceof Error ? e.message : String(e)}`, undefined, {
+        cause: e,
+      });
     }
   }
 
@@ -211,7 +228,7 @@ export class ISOTCPConnection {
       }, this.timeout * 1000);
       socket.write(data, (e) => {
         clearTimeout(timer);
-        if (e) reject(new S7ConnectionError(`Send failed: ${e.message}`));
+        if (e) reject(new S7ConnectionError(`Send failed: ${e.message}`, undefined, { cause: e }));
         else resolve();
       });
     });
@@ -249,9 +266,24 @@ export class ISOTCPConnection {
     }
   }
 
-  /** Receive one S7 PDU (one COTP data frame). */
+  /** Receive one S7 PDU, reassembled when the peer split it over several COTP data frames. */
   async receiveData(): Promise<Buffer> {
     if (!this.connected) throw new S7ConnectionError("Not connected");
+    const parts: Buffer[] = [];
+    let size = 0;
+    for (;;) {
+      const [part, last] = await this.receiveDataUnit();
+      parts.push(part);
+      size += part.length;
+      if (size > MAX_REASSEMBLED) {
+        this.connected = false;
+        throw new S7ConnectionError(`The peer sent an S7 PDU of more than ${MAX_REASSEMBLED} bytes`);
+      }
+      if (last) return parts.length === 1 ? part : Buffer.concat(parts);
+    }
+  }
+
+  private async receiveDataUnit(): Promise<[Buffer, boolean]> {
     const head = await this.readExact(4);
     if (head[0] !== 3) {
       this.connected = false;
@@ -264,7 +296,7 @@ export class ISOTCPConnection {
     }
     const payload = await this.readExact(length - 4);
     try {
-      return parseCotpData(payload);
+      return [parseCotpData(payload), isLastDataUnit(payload)];
     } catch (e) {
       this.connected = false;
       throw e;

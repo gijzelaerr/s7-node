@@ -1,5 +1,22 @@
 # Changelog
 
+## Unreleased
+
+- Several requests at once on one client (`Promise.all`) work: a reply is matched with its own request instead of the
+  last one built, so they no longer fail with a timeout. The heartbeat no longer disturbs requests either.
+- Operations that lose the connection together reconnect once, a reconnection waits until the PDU length is negotiated
+  before it hands the connection to them, and `disconnect()` stops a reconnection or connection attempt that is running.
+- Replies the PLC splits over several COTP frames are put together.
+- An error in one of several parallel multi-reads no longer leaves replies behind for the next request.
+- A block list or SZL answer whose next fragment fails is an error instead of a shortened list.
+- `connect` closes a connection that is still open, and refuses racks above 7 and slots above 31.
+- Partner: a peer that closes the connection during `asBRecv` no longer blocks the whole Node process; `bRecv` that
+  receives nothing keeps the connection, so it can be called again; a missing acknowledgement closes the connection.
+- Server: a failure to accept one client no longer ends the process.
+- `PPITransport.close` stops listening to the stream, so it can be opened again.
+- `onOperation` reports every operation when several run at once.
+- Errors carry the original error as `cause`; `ReadVarItem` and `WriteVarItem` are exported.
+
 ## 0.1.0 (2026-12-24)
 
 First release on npm.

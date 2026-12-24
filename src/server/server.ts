@@ -131,6 +131,8 @@ export class Server {
       this.emit(EVC_LISTENER_CANNOT_START);
       throw new S7ConnectionError(`Failed to start server: ${(e as Error).message}`);
     }
+    // Accepting one client may fail, for example without free file descriptors; the server goes on.
+    listener.on("error", () => this.emit(EVC_CLIENT_EXCEPTION));
     const addr = listener.address();
     this.port = typeof addr === "object" && addr !== null ? addr.port : tcpPort;
     this.listener = listener;

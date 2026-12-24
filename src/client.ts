@@ -3,6 +3,7 @@
  * asynchronous; requests on one connection run one at a time.
  */
 
+import { AsyncLocalStorage } from "node:async_hooks";
 import {
   S7Error,
   S7ConnectionError,
@@ -118,6 +119,17 @@ const AREA_MAP: Record<number, S7Area> = {
   [Area.TM]: S7Area.TM,
 };
 
+/** The most follow-up requests for one fragmented answer. */
+const MAX_FOLLOWUPS = 1000;
+
+const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e));
+
+/** The TSAP has three bits for the rack and five for the slot. */
+function checkRackSlot(rack: number, slot: number): void {
+  if (!Number.isInteger(rack) || rack < 0 || rack > 7) throw new RangeError(`Rack must be 0 to 7, got ${rack}`);
+  if (!Number.isInteger(slot) || slot < 0 || slot > 31) throw new RangeError(`Slot must be 0 to 31, got ${slot}`);
+}
+
 /** A simple FIFO mutex. */
 class Mutex {
   private tail: Promise<void> = Promise.resolve();
@@ -180,7 +192,11 @@ export class Client {
   private readonly rateLimiter: RequestRateLimiter;
   private heartbeat: NodeJS.Timeout | undefined;
   private alive = false;
-  private operationDepth = 0;
+  /** Set inside an operation, so that the operations it runs itself are not reported again. */
+  private readonly operation = new AsyncLocalStorage<true>();
+  private reconnecting: Promise<void> | undefined;
+  /** Counts connect and disconnect calls: a reconnection that one of them overtakes gives up. */
+  private generation = 0;
   private optPlan: { key: string; packets: ReadPacket[] } | undefined;
   private routing: RoutingOptions | undefined;
 
@@ -271,6 +287,7 @@ export class Client {
 
   /** Connect to the CPU at RACK and SLOT. */
   async connect(address: string, rack: number, slot: number, tcpPort = 102): Promise<this> {
+    checkRackSlot(rack, slot);
     this.remoteTsap = (this.connectionType << 8) | (rack << 5) | slot;
     this.routing = undefined;
     return this.connectWith(address, rack, slot, tcpPort, this.connectTimeout);
@@ -294,6 +311,8 @@ export class Client {
     destSlot: number,
     options: { port?: number; timeout?: number; destAddress: number | string | Uint8Array },
   ): Promise<this> {
+    checkRackSlot(routerRack, routerSlot);
+    checkRackSlot(destRack, destSlot);
     this.remoteTsap = (this.connectionType << 8) | (routerRack << 5) | routerSlot;
     this.routing = {
       subnet,
@@ -318,6 +337,8 @@ export class Client {
     tcpPort: number,
     timeout: number,
   ): Promise<this> {
+    await this.disconnect();
+    const generation = this.generation;
     this.host = address;
     this.port = tcpPort;
     this.rack = rack;
@@ -325,22 +346,33 @@ export class Client {
     this.params.set(Parameter.RemotePort, tcpPort);
     try {
       const started = Date.now();
-      this.connection = this.newConnection();
-      await this.connection.connect(timeout);
-      this.connection.setReceiveTimeout(this.receiveTimeout());
-      this.protocol = new S7Protocol();
-      await this.setupCommunication();
-      this.connected = true;
-      this.alive = true;
+      await this.openConnection(timeout, generation);
       this.execTime = Date.now() - started;
       this.startHeartbeat();
       if (this.useOptimizer) this.autoTuneParallel();
     } catch (e) {
-      await this.disconnect();
       if (e instanceof S7Error) throw e;
-      throw new S7ConnectionError(`Connection failed: ${e instanceof Error ? e.message : String(e)}`);
+      throw new S7ConnectionError(`Connection failed: ${errorText(e)}`, undefined, { cause: e });
     }
     return this;
+  }
+
+  /** Open a connection, negotiate the PDU length and only then hand the connection to the operations. */
+  private async openConnection(timeout: number, generation: number): Promise<void> {
+    const conn = this.newConnection();
+    try {
+      await conn.connect(timeout);
+      conn.setReceiveTimeout(this.receiveTimeout());
+      this.protocol = new S7Protocol();
+      await this.setupCommunication(conn);
+      if (generation !== this.generation) throw new S7ConnectionError("Disconnected while connecting");
+    } catch (e) {
+      await conn.disconnect();
+      throw e;
+    }
+    this.connection = conn;
+    this.connected = true;
+    this.alive = true;
   }
 
   private autoTuneParallel(): void {
@@ -348,13 +380,14 @@ export class Client {
   }
 
   async disconnect(): Promise<number> {
+    this.generation++;
     this.stopHeartbeat();
     const conn = this.connection;
     this.connection = undefined;
-    if (conn !== undefined) await conn.disconnect();
     this.connected = false;
     this.alive = false;
     this.optPlan = undefined;
+    if (conn !== undefined) await conn.disconnect();
     return 0;
   }
 
@@ -367,8 +400,10 @@ export class Client {
     await this.disconnect();
   }
 
-  private async setupCommunication(): Promise<void> {
-    const response = await this.sendReceive(this.protocol.buildSetupCommunicationRequest(1, 1, this.pduLength));
+  private async setupCommunication(conn: ISOTCPConnection): Promise<void> {
+    const request = this.protocol.buildSetupCommunicationRequest(1, 1, this.pduLength);
+    await this.sendData(conn, request);
+    const response = await this.receiveReply(conn, request);
     const negotiated = response.parameters?.pdu_length;
     if (negotiated !== undefined) {
       this.pduLength = negotiated < 64 ? 240 : negotiated;
@@ -390,6 +425,8 @@ export class Client {
   }
 
   private async heartbeatTick(): Promise<void> {
+    if (this.reconnecting !== undefined) return;
+    const generation = this.generation;
     if (!this.connected) {
       this.alive = false;
       if (this.options.autoReconnect) await this.doReconnect().catch(() => undefined);
@@ -404,14 +441,22 @@ export class Client {
       }
       this.alive = true;
     } catch {
+      if (generation !== this.generation) return;
       this.alive = false;
       this.connected = false;
       if (this.options.autoReconnect) await this.doReconnect().catch(() => undefined);
     }
   }
 
-  private async doReconnect(): Promise<void> {
+  /** Reconnect once for every operation that lost the connection. */
+  private doReconnect(): Promise<void> {
+    this.reconnecting ??= this.reconnect().finally(() => (this.reconnecting = undefined));
+    return this.reconnecting;
+  }
+
+  private async reconnect(): Promise<void> {
     if (this.connected && this.connection?.checkConnection()) return;
+    const generation = this.generation;
     this.alive = false;
     try {
       this.options.onDisconnect?.();
@@ -424,14 +469,9 @@ export class Client {
       await this.connection?.disconnect().catch(() => undefined);
       this.connection = undefined;
       this.connected = false;
+      if (generation !== this.generation) throw new S7ConnectionError("Disconnected while reconnecting");
       try {
-        this.connection = this.newConnection();
-        await this.connection.connect();
-        this.connection.setReceiveTimeout(this.receiveTimeout());
-        this.protocol = new S7Protocol();
-        await this.setupCommunication();
-        this.connected = true;
-        this.alive = true;
+        await this.openConnection(this.connectTimeout, generation);
         try {
           this.options.onReconnect?.();
         } catch {
@@ -447,7 +487,9 @@ export class Client {
       }
     }
     throw new S7ConnectionError(
-      `Reconnection failed after ${this.options.maxRetries} attempts: ${lastError instanceof Error ? lastError.message : String(lastError)}`,
+      `Reconnection failed after ${this.options.maxRetries} attempts: ${errorText(lastError)}`,
+      undefined,
+      { cause: lastError },
     );
   }
 
@@ -473,23 +515,26 @@ export class Client {
   }
 
   private async sendReceive(request: Buffer, maxStaleRetries = 3, sent?: boolean[]): Promise<S7Response> {
-    const conn = this.getConnection();
     return this.lock.run(async () => {
+      const conn = this.getConnection();
       await this.sendData(conn, request);
       sent?.push(true);
-      for (let attempt = 0; attempt <= maxStaleRetries; attempt++) {
-        const response = this.protocol.parseResponse(await this.receive(conn));
-        try {
-          this.protocol.validatePduReference(response.sequence);
-          return response;
-        } catch (e) {
-          if (!(e instanceof S7StalePacketError)) throw e;
-          if (attempt >= maxStaleRetries)
-            throw new S7ProtocolError(`Max stale packet retries (${maxStaleRetries}) exceeded`);
-        }
-      }
-      throw new S7ProtocolError("Failed to receive valid response");
+      return this.receiveReply(conn, request, maxStaleRetries);
     });
+  }
+
+  /** The reply to REQUEST, passing over replies to older requests. */
+  private async receiveReply(conn: ISOTCPConnection, request: Buffer, maxStaleRetries = 3): Promise<S7Response> {
+    for (let attempt = 0; attempt <= maxStaleRetries; attempt++) {
+      const response = this.protocol.parseResponse(await this.receive(conn));
+      try {
+        S7Protocol.checkPduReference(request.readUInt16BE(4), response.sequence);
+        return response;
+      } catch (e) {
+        if (!(e instanceof S7StalePacketError)) throw e;
+      }
+    }
+    throw new S7ProtocolError(`Max stale packet retries (${maxStaleRetries}) exceeded`);
   }
 
   private async sendReceiveWithReconnect(
@@ -497,10 +542,11 @@ export class Client {
     options: { replaySafe?: boolean } = {},
   ): Promise<S7Response> {
     const sent: boolean[] = [];
+    const generation = this.generation;
     try {
       return await this.sendReceive(build(), 3, sent);
     } catch (e) {
-      if (!(e instanceof S7ConnectionError) || !this.options.autoReconnect) throw e;
+      if (!(e instanceof S7ConnectionError) || !this.options.autoReconnect || generation !== this.generation) throw e;
       await this.doReconnect();
       if (sent.length > 0 && options.replaySafe === false) {
         throw new S7ConnectionError(
@@ -513,17 +559,15 @@ export class Client {
 
   private async instrumented<T>(operation: string, fn: () => Promise<T>): Promise<T> {
     const hook = this.options.onOperation;
-    if (hook === undefined || this.operationDepth > 0) return fn();
-    this.operationDepth++;
+    if (hook === undefined || this.operation.getStore() === true) return fn();
     const started = performance.now();
     let error = false;
     try {
-      return await fn();
+      return await this.operation.run(true, fn);
     } catch (e) {
       error = true;
       throw e;
     } finally {
-      this.operationDepth--;
       try {
         hook(operation, (performance.now() - started) / 1000, error);
       } catch {
@@ -643,6 +687,8 @@ export class Client {
       if (e instanceof S7Error) {
         throw new S7Error(
           `db_get failed for DB${dbNumber} with auto-detected size ${size}. Some PLCs (e.g. S7-1200) report incorrect MC7Size in block info. Try passing the actual DB size explicitly.`,
+          e.errorCode,
+          { cause: e },
         );
       }
       throw e;
@@ -898,10 +944,11 @@ export class Client {
     }
     const specs = (p: ReadPacket) => p.blocks.map((b) => [b.area, b.dbNumber, b.startOffset, b.byteLength] as const);
     if (this.maxParallel > 1 && multi.length > 1) {
+      const generation = this.generation;
       try {
         await this.executePacketsParallel(multi, specs);
       } catch (e) {
-        if (!(e instanceof S7ConnectionError) || !this.options.autoReconnect) throw e;
+        if (!(e instanceof S7ConnectionError) || !this.options.autoReconnect || generation !== this.generation) throw e;
         await this.doReconnect();
         await this.executePacketsSequential(multi, specs);
       }
@@ -925,10 +972,10 @@ export class Client {
     packets: ReadPacket[],
     specs: (p: ReadPacket) => ReadonlyArray<readonly [number, number, number, number]>,
   ): Promise<void> {
-    const conn = this.getConnection();
     for (let at = 0; at < packets.length; at += this.maxParallel) {
       const chunk = packets.slice(at, at + this.maxParallel);
       await this.lock.run(async () => {
+        const conn = this.getConnection();
         const pending = new Map<number, ReadPacket>();
         const requests = chunk.map((p) => {
           const pdu = this.protocol.buildMultiReadRequest(specs(p));
@@ -936,19 +983,23 @@ export class Client {
           return pdu;
         });
         for (const pdu of requests) await this.sendData(conn, pdu);
-        const deadline = Date.now() + conn.timeout * 1000;
+        // Every reply is read, also after one reports an error, so that none is left for the next request.
+        let failure: unknown;
         while (pending.size > 0) {
-          const wait = (deadline - Date.now()) / 1000;
-          if (wait <= 0 || !(await conn.dataAvailable(wait)))
-            throw new S7TimeoutError(`Timeout waiting for ${pending.size} parallel response(s)`);
-          const response = this.protocol.parseResponse(await this.receive(conn));
-          const packet = pending.get(response.sequence);
+          const pdu = await this.receive(conn);
+          const reference = pdu.length >= 6 ? pdu.readUInt16BE(4) : -1;
+          const packet = pending.get(reference);
           if (packet === undefined) continue;
-          pending.delete(response.sequence);
-          this.protocol
-            .extractMultiReadData(response, packet.blocks.length)
-            .forEach((buf, i) => (packet.blocks[i].buffer = buf));
+          pending.delete(reference);
+          try {
+            this.protocol
+              .extractMultiReadData(this.protocol.parseResponse(pdu), packet.blocks.length)
+              .forEach((buf, i) => (packet.blocks[i].buffer = buf));
+          } catch (e) {
+            failure ??= e;
+          }
         }
+        if (failure !== undefined) throw failure;
       });
     }
   }
@@ -997,7 +1048,8 @@ export class Client {
     const out: Buffer[] = [];
     let params = first.parameters;
     const reference = params?.data_unit_reference;
-    for (let i = 0; i < 100 && (params?.last_data_unit ?? 0) !== 0; i++) {
+    for (let i = 0; (params?.last_data_unit ?? 0) !== 0; i++) {
+      if (i >= MAX_FOLLOWUPS) throw new S7ProtocolError(`The answer has more than ${MAX_FOLLOWUPS} fragments`);
       const response = await this.sendReceive(
         this.protocol.buildUserdataFollowupRequest(
           params?.group ?? group,
@@ -1006,7 +1058,7 @@ export class Client {
         ),
       );
       this.protocol.checkUserdataResponse(response, group, subfunction);
-      if ((response.data?.return_code ?? 0xff) !== 0xff) break;
+      this.checkReturnCode(response, "Reading the next fragment");
       out.push(fragmentData(response));
       params = response.parameters;
       S7Protocol.checkDataUnitReference(params, reference);
@@ -1095,10 +1147,10 @@ export class Client {
   async download(data: Uint8Array, blockNum = -1): Promise<number> {
     return this.instrumented("download", async () => {
       this.requireConnected();
-      const conn = this.getConnection();
       if (blockNum === -1) blockNum = data.length >= 8 ? (data[6] << 8) | data[7] : 1;
       const request = this.protocol.buildDownloadRequest(0x41, blockNum, data);
       await this.lock.run(async () => {
+        const conn = this.getConnection();
         await this.sendData(conn, request);
         const ack = this.protocol.parseResponse(await conn.receiveData());
         if (
@@ -1319,8 +1371,8 @@ export class Client {
 
   /** Send a raw S7 PDU and return the raw reply PDU. */
   async isoExchangeBuffer(data: Uint8Array): Promise<Buffer> {
-    const conn = this.getConnection();
     return this.lock.run(async () => {
+      const conn = this.getConnection();
       await this.sendData(conn, data);
       return this.receive(conn);
     });

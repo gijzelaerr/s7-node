@@ -54,6 +54,11 @@ export function parseCotpData(tpdu: Uint8Array): Buffer {
   return Buffer.from(tpdu.subarray(3));
 }
 
+/** Whether a COTP data TPDU is the last one of its S7 PDU (the end-of-transmission bit). */
+export function isLastDataUnit(tpdu: Uint8Array): boolean {
+  return (tpdu[2] & 0x80) !== 0;
+}
+
 /** Options of a COTP connection request. */
 export interface ConnectionRequestOptions {
   srcRef: number;

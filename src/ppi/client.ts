@@ -68,6 +68,7 @@ export class PPITransport implements PPIExchangeTransport {
 
   /** Stop reading; the stream stays open (its owner closes it). */
   close(): void {
+    this.reader?.detach();
     this.reader = undefined;
   }
 

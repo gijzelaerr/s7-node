@@ -255,12 +255,17 @@ export class S7Protocol {
 
   /** Throw when a response carries another PDU reference than the last request. */
   validatePduReference(responseSequence: number): void {
-    if (responseSequence < this.sequence) {
-      throw new S7StalePacketError(`Stale packet: expected sequence ${this.sequence}, got ${responseSequence}`);
+    S7Protocol.checkPduReference(this.sequence, responseSequence);
+  }
+
+  /** Check a reply's reference against its request's; references wrap around after 0xFFFF. */
+  static checkPduReference(expected: number, responseSequence: number): void {
+    const behind = (expected - responseSequence) & 0xffff;
+    if (behind === 0) return;
+    if (behind < 0x8000) {
+      throw new S7StalePacketError(`Stale packet: expected sequence ${expected}, got ${responseSequence}`);
     }
-    if (responseSequence > this.sequence) {
-      throw new S7PacketLostError(`Packet lost: expected sequence ${this.sequence}, got ${responseSequence}`);
-    }
+    throw new S7PacketLostError(`Packet lost: expected sequence ${expected}, got ${responseSequence}`);
   }
 
   buildReadRequest(area: S7Area, dbNumber: number, start: number, wordLen: S7WordLen, count: number): Buffer {
