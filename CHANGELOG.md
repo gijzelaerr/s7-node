@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- The client's the timeout bounds a whole reply. Before, every byte or fragment that arrived restarted it, so a PLC that
+- The client's timeout bounds a whole reply. Before, every byte or fragment that arrived restarted it, so a PLC that
   trickled its reply could hold a call for minutes.
 - A connection that fails closes its socket at once; before, it stayed open and kept the process alive.
 - Several requests at once on one client (`Promise.all`) work: a reply is matched with its own request instead of the
