@@ -12,7 +12,8 @@ permissions:
 jobs:
   publish:
     runs-on: ubuntu-latest
-    environment: npm
+    # Holds NPM_TOKEN for the first release; becomes `npm` with trusted publishing.
+    environment: claude
     permissions:
       contents: read
       # npm trusted publishing (OIDC) and the provenance statement.
