@@ -478,8 +478,9 @@ test("a reply that trickles in times out and closes the socket", async () => {
       async (peer) => {
         await peer.handshake();
         await peer.request();
-        closed = once(peer.socket, "close");
+        // The client drops the connection, which can reach the peer as a reset; once() would reject on that.
         peer.socket.on("error", () => {});
+        closed = new Promise((resolve) => peer.socket.once("close", resolve));
         // Empty data units that never end the reply, each within the timeout.
         const timer = setInterval(() => peer.send(Buffer.alloc(0), false), 100);
         await closed;
