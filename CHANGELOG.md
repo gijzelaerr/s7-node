@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- Reading is up to 3 times as fast on an S7-1200 or S7-1500, for reads that take several requests: long reads now also
+  send several requests at once, up to the number the PLC grants (an S7-1215C and an S7-1512SP: 3) and at most
+  `maxParallel` (8). Before, only multi-variable reads did, by a number guessed from the PDU length. The client asks
+  for a PDU length of 960 instead of 480, which halves the requests of a long read or write on an S7-1500. Writes still
+  go one at a time.
 - The client's the timeout bounds a whole reply. Before, every byte or fragment that arrived restarted it, so a PLC that
   trickled its reply could hold a call for minutes.
 - A connection that fails closes its socket at once; before, it stayed open and kept the process alive.
