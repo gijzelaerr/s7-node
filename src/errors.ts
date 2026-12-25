@@ -5,8 +5,8 @@
 /** Base class of every error this package raises for S7 failures. */
 export class S7Error extends Error {
   readonly errorCode: number | undefined;
-  constructor(message: string, errorCode?: number) {
-    super(message);
+  constructor(message: string, errorCode?: number, options?: ErrorOptions) {
+    super(message, options);
     this.name = new.target.name;
     this.errorCode = errorCode;
   }

@@ -5,7 +5,7 @@
 
 export * from "./errors.js";
 export * from "./types.js";
-export { Client, type ClientOptions, pgBlockInfo } from "./client.js";
+export { Client, type ClientOptions, type ReadVarItem, type WriteVarItem, pgBlockInfo } from "./client.js";
 export { ISOTCPConnection, type RoutingOptions } from "./connection.js";
 export { S7Protocol } from "./protocol.js";
 export { RequestRateLimiter } from "./rateLimiter.js";

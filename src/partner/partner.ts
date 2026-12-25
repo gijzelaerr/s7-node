@@ -6,7 +6,7 @@
 
 import * as net from "node:net";
 import { ISOTCPConnection, SocketReader } from "../connection.js";
-import { S7ConnectionError, S7Error, S7TimeoutError } from "../errors.js";
+import { S7ConnectionError, S7Error } from "../errors.js";
 import { S7Protocol } from "../protocol.js";
 import { Parameter } from "../types.js";
 import { bsendChunks, encodeAck, encodeBsend, encodeUsend, nextSequence } from "./frames.js";
@@ -203,7 +203,7 @@ export class Partner {
       return 0;
     } catch (e) {
       this.lastError = -1;
-      throw new S7ConnectionError(`Partner start failed: ${(e as Error).message}`);
+      throw new S7ConnectionError(`Partner start failed: ${(e as Error).message}`, undefined, { cause: e });
     }
   }
 
@@ -232,9 +232,15 @@ export class Partner {
     if (!this.remoteIp) throw new S7ConnectionError("Remote IP not specified for active partner");
     const conn = new ISOTCPConnection(this.remoteIp, this.port, this.localTsap, this.remoteTsap);
     await conn.connect();
+    let reply: Buffer;
+    try {
+      await conn.sendData(this.protocol.buildSetupCommunicationRequest(1, 1, this.pduLength));
+      reply = await conn.receiveData();
+    } catch (e) {
+      await conn.disconnect();
+      throw e;
+    }
     this.connection = conn;
-    await conn.sendData(this.protocol.buildSetupCommunicationRequest(1, 1, this.pduLength));
-    const reply = await conn.receiveData();
     if (reply.length >= 20 && reply[1] === 0x03 && reply[12] === 0xf0) this.pduLength = u16(reply, 18);
     this.connected = true;
   }
@@ -257,6 +263,7 @@ export class Partner {
         this.listener = undefined;
         this.accept(socket).then(resolve, (e) => {
           socket.destroy();
+          this.connection = undefined;
           reject(e);
         });
       });
@@ -321,6 +328,7 @@ export class Partner {
         negotiated & 0xff,
       ]),
     );
+    if (this.stopping) throw new S7ConnectionError("The partner was stopped");
     this.connected = true;
   }
 
@@ -384,7 +392,9 @@ export class Partner {
     } catch (e) {
       this.sendErrors++;
       this.lastError = -1;
-      throw new S7ConnectionError(`Send failed: ${(e as Error).message}`);
+      // After a missing or wrong acknowledgement a late one would be taken for the next block's.
+      await this.dropConnection(conn);
+      throw new S7ConnectionError(`Send failed: ${(e as Error).message}`, undefined, { cause: e });
     }
     this.bytesSent += data.length;
     this.lastSendTime = Date.now() - started;
@@ -420,7 +430,7 @@ export class Partner {
       } catch (e) {
         this.sendErrors++;
         this.lastError = -1;
-        throw new S7ConnectionError(`Send failed: ${(e as Error).message}`);
+        throw new S7ConnectionError(`Send failed: ${(e as Error).message}`, undefined, { cause: e });
       }
       this.bytesSent += blocks.reduce((n, x) => n + x.length, 0);
       this.lastSendTime = Date.now() - started;
@@ -428,12 +438,17 @@ export class Partner {
     });
   }
 
+  /** Close CONN, which can no longer be used, so that the partner reports the lost connection. */
+  private async dropConnection(conn: ISOTCPConnection): Promise<void> {
+    if (this.connection === conn) this.connected = false;
+    await conn.disconnect();
+  }
+
   /** `_b_recv_loop`: read frames until a BSEND block is complete or a USEND frame arrives. */
-  private async recvLoop(conn: ISOTCPConnection, firstTimeout: number, laterTimeout: number): Promise<Received> {
+  private async recvLoop(conn: ISOTCPConnection): Promise<Received> {
     let fragmented = false;
     let acc = Buffer.alloc(0);
     let total = 0;
-    conn.setReceiveTimeout(firstTimeout);
     for (;;) {
       const p = parsePartnerData(await conn.receiveData());
       if (p.frameType !== 0) {
@@ -465,7 +480,6 @@ export class Partner {
       await conn.sendData(encodeAck({ pduRef: p.pduRef, sequence, errorCode: 0 }));
       if (last)
         return { items: [received, undefined, undefined, undefined], rId: p.rId, count: 0, bytes: received.length };
-      conn.setReceiveTimeout(laterTimeout);
     }
   }
 
@@ -478,7 +492,8 @@ export class Partner {
 
   /**
    * Receive one BSEND block or USEND frame, waiting at most TIMEOUT seconds (default: the connection's
-   * timeout). 0 on success, 1 on timeout, -1 on error.
+   * timeout) for it to start. 0 on success, 1 when nothing arrived (receive again later), -1 on error. A
+   * frame or block that stops halfway is an error and closes the connection.
    */
   async bRecv(timeout?: number): Promise<number> {
     return this.serialized(async () => {
@@ -489,21 +504,22 @@ export class Partner {
         return -1;
       }
       const started = Date.now();
-      const base = conn.timeout;
       try {
-        const r = await this.recvLoop(conn, timeout ?? base, base);
+        if (!(await conn.dataAvailable(timeout ?? conn.timeout)) && conn.checkConnection()) {
+          this.recvData[0] = undefined;
+          return 1;
+        }
+        const r = await this.recvLoop(conn);
         this.lastRecvTime = Date.now() - started;
         this.keep(r);
         if (r.items[0] !== undefined) this.recvCallback?.(r.items[0]);
         return 0;
       } catch (e) {
         this.recvData[0] = undefined;
-        if (e instanceof S7TimeoutError) return 1;
         this.recvErrors++;
         this.lastError = -1;
+        if (!conn.checkConnection()) await this.dropConnection(conn);
         return -1;
-      } finally {
-        conn.setReceiveTimeout(base);
       }
     });
   }
@@ -565,15 +581,12 @@ export class Partner {
       const conn = this.connection;
       if (!this.connected || conn === undefined) return -1;
       const outcome = await this.serialized(async () => {
-        const base = conn.timeout;
         try {
-          if (!(await conn.dataAvailable(this.recvTimeout))) return "idle" as const;
-          return await this.recvLoop(conn, base, base);
+          if (!(await conn.dataAvailable(this.recvTimeout)) && conn.checkConnection()) return "idle" as const;
+          return await this.recvLoop(conn);
         } catch (e) {
-          if (e instanceof S7TimeoutError) return "idle" as const;
+          if (!conn.checkConnection()) await this.dropConnection(conn);
           return e as Error;
-        } finally {
-          conn.setReceiveTimeout(base);
         }
       });
       if (outcome === "idle") continue;
