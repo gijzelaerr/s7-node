@@ -63,7 +63,7 @@ export function clientSuite(name: string, address: () => { host: string; port: n
       assert.equal((await c.dbRead(3, 8, 1))[0], 0x08);
       await c.dbWriteString(3, 10, "hello", 20);
       assert.equal(await c.dbReadString(3, 10), "hello");
-      await c.mbWrite(0, 4, Buffer.from([1, 2, 3, 4]));
+      await c.mbWrite(0, Buffer.from([1, 2, 3, 4]));
       assert.deepEqual(await c.mbRead(0, 4), Buffer.from([1, 2, 3, 4]));
       await c.abWrite(10, Buffer.from([9]));
       assert.deepEqual(await c.abRead(10, 1), Buffer.from([9]));
@@ -81,21 +81,18 @@ export function clientSuite(name: string, address: () => { host: string; port: n
       await c.writeTag("DB3.DBW40:INT", 321);
       assert.equal(await c.readTag("DB3.DBW40:INT"), 321);
       assert.deepEqual(await c.readTags(["DB1.DBB5:BYTE", "DB1.DBW6:WORD"]), [5, 0x0607]);
-      const [rc, items] = await c.readMultiVars([
+      const items = await c.readMultiVars([
         { area: Area.DB, dbNumber: 1, start: 0, size: 4 },
         { area: Area.DB, dbNumber: 1, start: 300, size: 3 },
         { area: Area.MK, start: 0, size: 2 },
       ]);
-      assert.equal(rc, 0);
       assert.deepEqual(items[0], Buffer.from([0, 1, 2, 3]));
       assert.deepEqual(items[1], Buffer.from([44, 45, 46]));
-      assert.equal(
-        await c.writeMultiVars([
-          { area: Area.DB, dbNumber: 3, start: 50, data: Buffer.from([1, 2, 3]) },
-          { area: Area.DB, dbNumber: 3, start: 60, data: Buffer.from([4]) },
-        ]),
-        0,
-      );
+      const written = await c.writeMultiVars([
+        { area: Area.DB, dbNumber: 3, start: 50, data: Buffer.from([1, 2, 3]) },
+        { area: Area.DB, dbNumber: 3, start: 60, data: Buffer.from([4]) },
+      ]);
+      assert.equal(written, undefined);
       assert.deepEqual(await c.dbRead(3, 50, 3), Buffer.from([1, 2, 3]));
       assert.deepEqual(await c.dbRead(3, 60, 1), Buffer.from([4]));
     } finally {
@@ -107,27 +104,27 @@ export function clientSuite(name: string, address: () => { host: string; port: n
     const c = await connect();
     try {
       await c.plcStop();
-      assert.equal(await c.getCpuState(), "S7CpuStatusStop");
+      assert.equal(await c.getCpuState(), "stop");
       await c.plcHotStart();
-      assert.equal(await c.getCpuState(), "S7CpuStatusRun");
+      assert.equal(await c.getCpuState(), "run");
       const clock = await c.getPlcDatetime();
       assert.ok(clock.year >= 2024);
-      assert.ok((await c.getCpuInfo()).ModuleTypeName.length > 0);
-      assert.ok((await c.getOrderCode()).OrderCode.length > 0);
+      assert.ok((await c.getCpuInfo()).moduleTypeName.length > 0);
+      assert.ok((await c.getOrderCode()).orderCode.length > 0);
       const ids = await c.readSzlList();
       assert.equal(ids.length, 14);
       assert.ok(Array.from({ length: 7 }, (_, i) => ids.readUInt16BE(2 * i)).includes(0x00a0));
       const diagnostic = await c.readDiagnosticBuffer();
       assert.equal(diagnostic.length, 1);
-      assert.equal(diagnostic[0]!.event_id, 0x4302);
+      assert.equal(diagnostic[0]!.eventId, 0x4302);
       // Like an S7-1200/1500, the emulator refuses SZL 0x0025 (process image partitions).
       await assert.rejects(c.readProcessImagePartitions(), S7ProtocolError);
       assert.ok(c.getConnected());
       const blocks = await c.listBlocks();
-      assert.ok(blocks.DBCount >= 3);
+      assert.ok(blocks.dbCount >= 3);
       assert.deepEqual((await c.listBlocksOfType(Block.DB, 100)).slice(0, 3), [1, 2, 3]);
       const info = await c.getBlockInfo(Block.DB, 1);
-      assert.equal(info.BlkNumber, 1);
+      assert.equal(info.blkNumber, 1);
     } finally {
       await c.disconnect();
     }
@@ -139,8 +136,7 @@ export function clientSuite(name: string, address: () => { host: string; port: n
       const data = await c.upload(3);
       assert.equal(data.length, 100);
       // Snap7's block layout: 36-byte header, the MC7 code, a 56-byte footer.
-      const [block, size] = await c.fullUpload(Block.DB, 1);
-      assert.equal(size, block.length);
+      const block = await c.fullUpload(Block.DB, 1);
       assert.equal(block.length, 36 + 1024 + 56);
       assert.deepEqual(block.subarray(36, 36 + 1024), AREAS.db1());
       assert.deepEqual(await c.upload(1), AREAS.db1());

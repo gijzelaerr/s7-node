@@ -41,7 +41,7 @@ async function partner(active) {
     p.port = 0;
     await p.startTo("127.0.0.1", "", 0x1002, 0x1001);
     say(`PORT ${p.port}`);
-    if (!(await p.waitConnected(30))) throw new Error("no partner connected");
+    if (!(await p.waitConnected(30_000))) throw new Error("no partner connected");
   }
   say("CONNECTED");
   for await (const line of createInterface({ input: process.stdin })) {
@@ -58,8 +58,7 @@ async function partner(active) {
       await p.uSend(items.length);
       say("ok");
     } else if (cmd === "brecv") {
-      const rc = await p.bRecv(10);
-      if (rc !== 0) say(`error ${rc}`);
+      if (!(await p.bRecv(10_000))) say("error 1");
       else {
         const [d1, d2, d3, d4, count] = p.getURecvData();
         say(

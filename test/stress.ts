@@ -59,7 +59,7 @@ async function readItems(client: Client): Promise<void> {
     const size = 1 + below(Math.min(200, written.length));
     return { area: Area.DB, dbNumber: DB, start: start + below(written.length - size + 1), size };
   });
-  const [, got] = await client.readMultiVars(items);
+  const got = await client.readMultiVars(items);
   if (got.length !== items.length) {
     result.wrong_size++;
     return;
@@ -84,7 +84,7 @@ async function information(client: Client): Promise<void> {
 }
 
 const client = new Client();
-client.connectTimeout = 0.5;
+client.connectTimeout = 500;
 client.setParam(Parameter.RecvTimeout, 500);
 const end = performance.now() + Number(seconds) * 1000;
 while (performance.now() < end) {

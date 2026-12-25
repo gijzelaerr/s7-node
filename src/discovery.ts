@@ -8,6 +8,7 @@
  */
 
 import { randomInt } from "node:crypto";
+import { S7TimeoutError } from "./errors.js";
 
 /** One DCP block: option, suboption and value. */
 export interface Tlv {
@@ -275,14 +276,14 @@ async function identifyFrames(
   });
 }
 
-/** Discover PROFINET devices with DCP Identify-All, listening for TIMEOUT seconds (at least 1). */
-export async function discover(link: RawLink, timeout = 5.0): Promise<Device[]> {
-  return identifyFrames(link, IDENTIFY_MULTICAST, Math.max(1, Math.trunc(timeout)) * 1000, false);
+/** Discover PROFINET devices with DCP Identify-All, listening for TIMEOUT milliseconds. */
+export async function discover(link: RawLink, timeout = 5000): Promise<Device[]> {
+  return identifyFrames(link, IDENTIFY_MULTICAST, timeout, false);
 }
 
-/** Identify one device by its MAC address. Throws a timeout error when it does not answer. */
-export async function identify(link: RawLink, mac: string, timeout = 5.0): Promise<Device> {
-  const devices = await identifyFrames(link, parseMac(mac), Math.max(1, Math.trunc(timeout)) * 1000, true);
-  if (devices.length === 0) throw new Error(`No response from device ${mac}`);
+/** Identify one device by its MAC address. Throws S7TimeoutError when it does not answer within TIMEOUT milliseconds. */
+export async function identify(link: RawLink, mac: string, timeout = 5000): Promise<Device> {
+  const devices = await identifyFrames(link, parseMac(mac), timeout, true);
+  if (devices.length === 0) throw new S7TimeoutError(`No response from device ${mac}`);
   return devices[0];
 }

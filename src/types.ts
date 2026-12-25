@@ -73,124 +73,94 @@ export enum Block {
   SFB = 0x46,
 }
 
-export const SERVER_STATUSES: ReadonlyMap<number, string> = new Map([
-  [0, "SrvStopped"],
-  [1, "SrvRunning"],
-  [2, "SrvError"],
-]);
-
-export const CPU_STATUSES: ReadonlyMap<number, string> = new Map([
-  [0, "S7CpuStatusUnknown"],
-  [4, "S7CpuStatusStop"],
-  [8, "S7CpuStatusRun"],
-]);
+/** The operating state of a CPU; `stop` is every state in which it does not run its program. */
+export type CpuState = "run" | "stop" | "unknown";
 
 /** A server event (Snap7 TSrvEvent). */
 export interface SrvEvent {
-  EvtTime: number;
-  EvtSender: number;
-  EvtCode: number;
-  EvtRetCode: number;
-  EvtParam1: number;
-  EvtParam2: number;
-  EvtParam3: number;
-  EvtParam4: number;
+  time: number;
+  sender: number;
+  code: number;
+  retCode: number;
+  param1: number;
+  param2: number;
+  param3: number;
+  param4: number;
 }
 
 /** Block counts by type. */
 export interface BlocksList {
-  OBCount: number;
-  FBCount: number;
-  FCCount: number;
-  SFBCount: number;
-  SFCCount: number;
-  DBCount: number;
-  SDBCount: number;
+  obCount: number;
+  fbCount: number;
+  fcCount: number;
+  sfbCount: number;
+  sfcCount: number;
+  dbCount: number;
+  sdbCount: number;
 }
 
 /** Block metadata (Snap7 TS7BlockInfo). Dates and texts are the raw bytes. */
 export interface BlockInfo {
-  BlkType: number;
+  blkType: number;
   /** The sub block type byte (not in snap7's TS7BlockInfo; s7-cli's `blocks info` prints it). */
-  SubBlkType?: number;
-  BlkNumber: number;
-  BlkLang: number;
-  BlkFlags: number;
-  MC7Size: number;
-  LoadSize: number;
-  LocalData: number;
-  SBBLength: number;
-  CheckSum: number;
-  Version: number;
-  CodeDate: Buffer;
-  IntfDate: Buffer;
-  Author: Buffer;
-  Family: Buffer;
-  Header: Buffer;
-}
-
-/** One item of a multi-variable read or write (Snap7 TS7DataItem). */
-export interface S7DataItem {
-  Area: number;
-  WordLen: number;
-  Result: number;
-  DBNumber: number;
-  Start: number;
-  Amount: number;
-  /** Bytes read into, or written from. */
-  Data: Buffer;
+  subBlkType?: number;
+  blkNumber: number;
+  blkLang: number;
+  blkFlags: number;
+  mc7Size: number;
+  loadSize: number;
+  localData: number;
+  sbbLength: number;
+  checksum: number;
+  version: number;
+  codeDate: Buffer;
+  intfDate: Buffer;
+  author: Buffer;
+  family: Buffer;
+  header: Buffer;
 }
 
 /** CPU identification (SZL 0x001C). */
 export interface S7CpuInfo {
-  ModuleTypeName: string;
-  SerialNumber: string;
-  ASName: string;
-  Copyright: string;
-  ModuleName: string;
+  moduleTypeName: string;
+  serialNumber: string;
+  asName: string;
+  copyright: string;
+  moduleName: string;
 }
 
-/** SZL partial list header. */
-export interface S7SZLHeader {
-  LengthDR: number;
-  NDR: number;
-}
-
-/** An SZL partial list: header and the record bytes. */
+/** An SZL partial list, as native Snap7 returns it. */
 export interface S7SZL {
-  Header: S7SZLHeader;
-  Data: Buffer;
-}
-
-/** The list of available SZL ids. */
-export interface S7SZLList {
-  Header: S7SZLHeader;
-  List: number[];
+  /** The number of bytes in `data` (Snap7's LENTHDR). */
+  lengthDr: number;
+  /** Always 1: `data` starts with the header the CPU sent, its record length and count. */
+  nDr: number;
+  data: Buffer;
 }
 
 /** Order code and firmware version (SZL 0x0011). */
 export interface S7OrderCode {
-  OrderCode: string;
-  V1: number;
-  V2: number;
-  V3: number;
+  orderCode: string;
+  v1: number;
+  v2: number;
+  v3: number;
 }
 
 /** Communication processor limits (SZL 0x0131 index 1). */
 export interface S7CpInfo {
-  MaxPduLength: number;
-  MaxConnections: number;
-  MaxMpiRate: number;
-  MaxBusRate: number;
+  maxPduLength: number;
+  maxConnections: number;
+  maxMpiRate: number;
+  maxBusRate: number;
 }
 
 /** Protection level (SZL 0x0232 index 4). */
 export interface S7Protection {
-  sch_schal: number;
-  sch_par: number;
-  sch_rel: number;
-  bart_sch: number;
-  anl_sch: number;
+  schSchal: number;
+  schPar: number;
+  schRel: number;
+  bartSch: number;
+  anlSch: number;
 }
 
 /**

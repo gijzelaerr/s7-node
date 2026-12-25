@@ -5,9 +5,10 @@
  * passed to `registerArea`, and a change made to it is what clients read next.
  */
 
+import { EventEmitter } from "node:events";
 import * as net from "node:net";
 import { S7ConnectionError } from "../errors.js";
-import { Parameter, SrvArea, type SrvEvent } from "../types.js";
+import { type CpuState, Parameter, SrvArea, type SrvEvent } from "../types.js";
 import {
   clockOf,
   type ItemHooks,
@@ -74,7 +75,15 @@ export interface ServerOptions {
   maxClients?: number;
 }
 
-type ServerStatus = "Stopped" | "Running" | "Error";
+export type ServerStatus = "stopped" | "running" | "error";
+
+/** The events of a {@link Server}. An error a listener throws is ignored. */
+export interface ServerEvents {
+  /** An event that passes the event mask (`MASK_EVENT`). */
+  event: [event: SrvEvent];
+  /** A data read, whatever the masks. */
+  read: [event: SrvEvent];
+}
 
 function senderOf(address: string | undefined): number {
   const m = /(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(address ?? "");
@@ -82,19 +91,17 @@ function senderOf(address: string | undefined): number {
   return ((Number(m[1]) << 24) >>> 0) + (Number(m[2]) << 16) + (Number(m[3]) << 8) + Number(m[4]);
 }
 
-/** A PLC emulator for tests and simulations. */
-export class Server {
+/** A PLC emulator for tests and simulations. Its events are {@link ServerEvents}. */
+export class Server extends EventEmitter<ServerEvents> {
   port = 102;
   host = "0.0.0.0";
   maxClients: number;
-  private status: ServerStatus = "Stopped";
+  private status: ServerStatus = "stopped";
   private cpu = 4;
   private readonly mem: ServerArea[] = [];
   private listener: net.Server | undefined;
   private readonly sockets = new Set<net.Socket>();
-  private readonly events: SrvEvent[] = [];
-  private eventCallback: ((e: SrvEvent) => void) | undefined;
-  private readCallback: ((e: SrvEvent) => void) | undefined;
+  private readonly queue: SrvEvent[] = [];
   private readonly locked = new Set<string>();
   private readonly waiting = new Set<() => void>();
   private rwCallback: RwAreaCallback | undefined;
@@ -102,6 +109,7 @@ export class Server {
   private logMask = 0xffffffff;
 
   constructor(options: ServerOptions = {}) {
+    super();
     this.maxClients = options.maxClients ?? 64;
     if (this.maxClients < 1) throw new RangeError("maxClients must be at least 1");
   }
@@ -115,7 +123,7 @@ export class Server {
   }
 
   /** Listen on TCP_PORT (0 picks a free port; read it back from `port`). */
-  async start(tcpPort = 102): Promise<number> {
+  async start(tcpPort = 102): Promise<void> {
     if (this.listener !== undefined) throw new S7ConnectionError("Server is already running");
     const listener = net.createServer((socket) => this.accept(socket));
     try {
@@ -127,23 +135,22 @@ export class Server {
         });
       });
     } catch (e) {
-      this.status = "Error";
-      this.emit(EVC_LISTENER_CANNOT_START);
+      this.status = "error";
+      this.report(EVC_LISTENER_CANNOT_START);
       throw new S7ConnectionError(`Failed to start server: ${(e as Error).message}`);
     }
     // Accepting one client may fail, for example without free file descriptors; the server goes on.
-    listener.on("error", () => this.emit(EVC_CLIENT_EXCEPTION));
+    listener.on("error", () => this.report(EVC_CLIENT_EXCEPTION));
     const addr = listener.address();
     this.port = typeof addr === "object" && addr !== null ? addr.port : tcpPort;
     this.listener = listener;
-    this.status = "Running";
+    this.status = "running";
     this.cpu = 8;
-    this.emit(EVC_SERVER_STARTED);
-    return 0;
+    this.report(EVC_SERVER_STARTED);
   }
 
   /** Listen on IP and TCP_PORT. */
-  async startTo(ip: string, tcpPort = 102): Promise<number> {
+  async startTo(ip: string, tcpPort = 102): Promise<void> {
     if (net.isIPv4(ip) === false) throw new RangeError(`Invalid IP address: ${ip}`);
     if (this.listener !== undefined) await this.stop();
     this.host = ip;
@@ -151,34 +158,31 @@ export class Server {
   }
 
   /** Close the listener and every client connection. */
-  async stop(): Promise<number> {
+  async stop(): Promise<void> {
     const listener = this.listener;
-    if (listener === undefined) return 0;
+    if (listener === undefined) return;
     this.listener = undefined;
-    this.status = "Stopped";
+    this.status = "stopped";
     this.cpu = 4;
     for (const s of this.sockets) s.destroy();
     await new Promise<void>((resolve) => listener.close(() => resolve()));
-    this.emit(EVC_SERVER_STOPPED);
-    return 0;
+    this.report(EVC_SERVER_STOPPED);
   }
 
   /** Serve DATA as AREA INDEX (the DB number for DBs). With readOnly, client writes are refused. */
-  registerArea(area: SrvArea, index: number, data: Buffer, options: { readOnly?: boolean } = {}): number {
+  registerArea(area: SrvArea, index: number, data: Buffer, options: { readOnly?: boolean } = {}): void {
     const code = WIRE_AREA[area];
     if (code === undefined) throw new RangeError(`Unsupported area: ${area}`);
     const entry: ServerArea = { code, index, data, readOnly: options.readOnly ?? false };
     const at = this.mem.findIndex((a) => a.code === code && a.index === index);
     if (at >= 0) this.mem[at] = entry;
     else this.mem.push(entry);
-    return 0;
   }
 
-  unregisterArea(area: SrvArea, index: number): number {
+  unregisterArea(area: SrvArea, index: number): void {
     const code = WIRE_AREA[area];
     const at = this.mem.findIndex((a) => a.code === code && a.index === index);
     if (at >= 0) this.mem.splice(at, 1);
-    return 0;
   }
 
   /**
@@ -186,24 +190,23 @@ export class Server {
    * for example while several values of it change across awaits. Requests that address it wait, in
    * order per client; requests to other areas go on. Locking a locked area changes nothing.
    */
-  lockArea(area: SrvArea, index: number): number {
+  lockArea(area: SrvArea, index: number): void {
     const code = WIRE_AREA[area];
     if (code === undefined || !this.mem.some((a) => a.code === code && a.index === index)) {
       throw new Error(`Area ${area} index ${index} not registered`);
     }
     this.locked.add(`${code}:${index}`);
-    return 0;
   }
 
-  /** Release an area `lockArea` locked and serve the requests that waited for it. */
-  unlockArea(area: SrvArea, index: number): number {
+  /** Release an area `lockArea` locked and serve the requests that waited for it: whether it was locked. */
+  unlockArea(area: SrvArea, index: number): boolean {
     const code = WIRE_AREA[area];
-    if (code === undefined) return 1;
-    if (!this.locked.delete(`${code}:${index}`)) return 1;
+    if (code === undefined) return false;
+    if (!this.locked.delete(`${code}:${index}`)) return false;
     const resume = [...this.waiting];
     this.waiting.clear();
     for (const r of resume) r();
-    return 0;
+    return true;
   }
 
   /** The bytes registered as AREA INDEX. */
@@ -211,42 +214,29 @@ export class Server {
     return this.mem.find((a) => a.code === WIRE_AREA[area] && a.index === index)?.data;
   }
 
-  /** Server status, CPU status and the number of clients. */
-  getStatus(): [string, string, number] {
-    const cpu = this.cpu === 8 ? "Run" : this.cpu === 4 ? "Stop" : "Unknown";
-    return [this.status, cpu, this.sockets.size];
+  /** The server's status, the CPU state clients read and the number of clients. */
+  getStatus(): { server: ServerStatus; cpu: CpuState; clients: number } {
+    const cpu = this.cpu === 8 ? "run" : this.cpu === 4 ? "stop" : "unknown";
+    return { server: this.status, cpu, clients: this.sockets.size };
   }
 
-  /** 0 unknown, 4 STOP, 8 RUN. */
-  setCpuStatus(status: number): number {
-    if (![0, 4, 8].includes(status)) throw new RangeError(`Invalid CPU status: ${status}`);
-    this.cpu = status;
-    return 0;
-  }
-
-  /** The function every event that passes the event mask is given to; undefined removes it. */
-  setEventsCallback(callback: ((e: SrvEvent) => void) | undefined): number {
-    this.eventCallback = callback;
-    return 0;
-  }
-
-  /** The function every data read event is given to, whatever the masks; undefined removes it. */
-  setReadEventsCallback(callback: ((e: SrvEvent) => void) | undefined): number {
-    this.readCallback = callback;
-    return 0;
+  /** Set the CPU state clients read. */
+  setCpuState(state: CpuState): void {
+    const code = { run: 8, stop: 4, unknown: 0 }[state];
+    if (code === undefined) throw new RangeError(`Invalid CPU state: ${state}`);
+    this.cpu = code;
   }
 
   /**
    * Serve every read and write item with CALLBACK instead of the registered areas
    * (`Srv_SetRWAreaCallback`); undefined goes back to the areas. Area locks do not apply while it is set.
    */
-  setRwAreaCallback(callback: RwAreaCallback | undefined): number {
+  setRwAreaCallback(callback: RwAreaCallback | undefined): void {
     this.rwCallback = callback;
-    return 0;
   }
 
   eventText(event: SrvEvent): string {
-    return EVENT_TEXTS[event.EvtCode] ?? `Event code: 0x${event.EvtCode.toString(16).padStart(6, "0")}`;
+    return EVENT_TEXTS[event.code] ?? `Event code: 0x${event.code.toString(16).padStart(6, "0")}`;
   }
 
   /** The event mask (MASK_EVENT) or the log mask (MASK_LOG); both start as 0xFFFFFFFF. */
@@ -257,20 +247,18 @@ export class Server {
   }
 
   /** Set the event or log mask: an event passes when its code and the mask share a bit. */
-  setMask(kind: number, mask: number): number {
+  setMask(kind: number, mask: number): void {
     if (kind === MASK_EVENT) this.eventMask = mask >>> 0;
     else if (kind === MASK_LOG) this.logMask = mask >>> 0;
     else throw new RangeError(`Invalid mask kind: ${kind}`);
-    return 0;
   }
 
-  setParam(param: Parameter, value: number): number {
+  setParam(param: Parameter, value: number): void {
     if (param === Parameter.LocalPort) this.port = value;
     else if (param === Parameter.MaxClients) {
       if (value < 1) throw new RangeError("MaxClients must be at least 1");
       this.maxClients = value;
     }
-    return 0;
   }
 
   getParam(param: Parameter): number {
@@ -291,50 +279,49 @@ export class Server {
     return 0;
   }
 
-  /** The oldest queued event, or false. */
-  pickEvent(): SrvEvent | false {
-    return this.events.shift() ?? false;
+  /** The oldest queued event, or undefined. */
+  pickEvent(): SrvEvent | undefined {
+    return this.queue.shift();
   }
 
-  clearEvents(): number {
-    this.events.length = 0;
-    return 0;
+  clearEvents(): void {
+    this.queue.length = 0;
   }
 
-  private emit(code: number, sender = 0, params: number[] = [], retCode = 0): void {
+  private report(code: number, sender = 0, params: number[] = [], retCode = 0): void {
     const event: SrvEvent = {
-      EvtTime: Math.floor(Date.now() / 1000),
-      EvtSender: sender,
-      EvtCode: code,
-      EvtRetCode: retCode,
-      EvtParam1: params[0] ?? 0,
-      EvtParam2: params[1] ?? 0,
-      EvtParam3: params[2] ?? 0,
-      EvtParam4: params[3] ?? 0,
+      time: Math.floor(Date.now() / 1000),
+      sender: sender,
+      code: code,
+      retCode: retCode,
+      param1: params[0] ?? 0,
+      param2: params[1] ?? 0,
+      param3: params[2] ?? 0,
+      param4: params[3] ?? 0,
     };
     if ((code & this.logMask) !== 0) {
-      if (this.events.length >= EVENT_QUEUE_CAPACITY) this.events.shift();
-      this.events.push(event);
+      if (this.queue.length >= EVENT_QUEUE_CAPACITY) this.queue.shift();
+      this.queue.push(event);
     }
     try {
-      if (code === EVC_DATA_READ) this.readCallback?.(event);
-      if ((code & this.eventMask) !== 0) this.eventCallback?.(event);
+      if (code === EVC_DATA_READ) this.emit("read", event);
+      if ((code & this.eventMask) !== 0) this.emit("event", event);
     } catch {
-      // A callback's error must not stop the server.
+      // A listener's error must not stop the server.
     }
   }
 
   private accept(socket: net.Socket): void {
     const sender = senderOf(socket.remoteAddress);
     if (this.sockets.size >= this.maxClients) {
-      this.emit(EVC_CLIENT_NO_ROOM, sender);
+      this.report(EVC_CLIENT_NO_ROOM, sender);
       socket.destroy();
       return;
     }
     this.sockets.add(socket);
     socket.setNoDelay(true);
     socket.setKeepAlive(true);
-    this.emit(EVC_CLIENT_ADDED, sender);
+    this.report(EVC_CLIENT_ADDED, sender);
     const state: ServerState = { cpu: this.cpu, mem: this.mem };
     let stream: Buffer = Buffer.alloc(0);
     let connected = false;
@@ -354,7 +341,7 @@ export class Server {
         try {
           this.serve(state, queue.shift() as Buffer, socket, sender);
         } catch {
-          this.emit(EVC_CLIENT_EXCEPTION, sender);
+          this.report(EVC_CLIENT_EXCEPTION, sender);
           close();
           return;
         }
@@ -391,7 +378,7 @@ export class Server {
           pump();
         }
       } catch {
-        this.emit(EVC_CLIENT_EXCEPTION, sender);
+        this.report(EVC_CLIENT_EXCEPTION, sender);
         close();
       }
     });
@@ -399,7 +386,7 @@ export class Server {
     socket.on("close", () => {
       this.waiting.delete(pump);
       this.sockets.delete(socket);
-      this.emit(EVC_CLIENT_DISCONNECTED, sender);
+      this.report(EVC_CLIENT_DISCONNECTED, sender);
     });
   }
 
@@ -426,7 +413,7 @@ export class Server {
     const replies = servePdu(clockOf(new Date()), state, pdu, info);
     state.hooks = undefined;
     this.cpu = state.cpu;
-    for (const [code, ...params] of events) this.emit(code, sender, params);
+    for (const [code, ...params] of events) this.report(code, sender, params);
     for (const r of replies) {
       const frame = dataFrame(r);
       if (frame !== undefined) socket.write(frame);
