@@ -24,7 +24,7 @@ export interface PPITransportOptions {
   station?: number;
   /** This master's PPI address (default 0). */
   localStation?: number;
-  /** Seconds to wait for each frame (default 0.15). */
+  /** Milliseconds to wait for each frame (default 150). */
   timeout?: number;
   /** Request attempts (default 3). */
   retries?: number;
@@ -50,7 +50,7 @@ export class PPITransport implements PPIExchangeTransport {
   ) {
     this.station = options.station ?? 2;
     this.localStation = options.localStation ?? 0;
-    this.timeout = options.timeout ?? 0.15;
+    this.timeout = options.timeout ?? 150;
     this.retries = options.retries ?? 3;
     checkStation(this.station);
     checkStation(this.localStation);
@@ -116,7 +116,7 @@ export class PPIClient {
     await this.transport.open();
     try {
       const r = await this.exchangeWith(() => this.protocol.buildSetupCommunicationRequest(1, 1, this.pduLength));
-      const negotiated = r.parameters?.pdu_length ?? this.pduLength;
+      const negotiated = r.parameters?.pduLength ?? this.pduLength;
       this.pduLength = Math.min(negotiated, 246);
       this.connected = true;
     } catch (e) {

@@ -286,7 +286,7 @@ export async function answerExtras(parts: string[]): Promise<Answer | undefined>
       let state: string;
       try {
         const s = parseCpuStateSzl(d);
-        state = s === "S7CpuStatusRun" ? "run" : s === "S7CpuStatusStop" ? "stop" : "unknown";
+        state = s;
       } catch {
         state = "raise";
       }
@@ -294,11 +294,11 @@ export async function answerExtras(parts: string[]): Promise<Answer | undefined>
       const o = parseOrderCodeRaw(d);
       const p = parseProtectionSzl(d);
       return verdict([
-        [c.ModuleTypeName, c.SerialNumber, c.ASName, c.Copyright, c.ModuleName].map(bytesHex).join(":"),
+        [c.moduleTypeName, c.serialNumber, c.asName, c.copyright, c.moduleName].map(bytesHex).join(":"),
         state,
-        `${cp.MaxPduLength}:${cp.MaxConnections}:${cp.MaxMpiRate}:${cp.MaxBusRate}`,
-        `${bytesHex(o.OrderCode)}:${o.V1}:${o.V2}:${o.V3}`,
-        `${p.sch_schal}:${p.sch_par}:${p.sch_rel}:${p.bart_sch}:${p.anl_sch}`,
+        `${cp.maxPduLength}:${cp.maxConnections}:${cp.maxMpiRate}:${cp.maxBusRate}`,
+        `${bytesHex(o.orderCode)}:${o.v1}:${o.v2}:${o.v3}`,
+        `${p.schSchal}:${p.schPar}:${p.schRel}:${p.bartSch}:${p.anlSch}`,
       ]);
     }
     default:

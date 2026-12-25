@@ -36,7 +36,7 @@ test("server: shared buffers, read-only areas, events and status", async () => {
   server.clearEvents();
   const c = await new Client().connect("127.0.0.1", 0, 1, server.port);
   try {
-    assert.equal(server.getStatus()[2], 1);
+    assert.equal(server.getStatus().clients, 1);
     assert.deepEqual(await c.dbRead(10, 0, 4), ro);
     await assert.rejects(c.dbWrite(10, 0, Buffer.from([9])));
     ro[0] = 42;
@@ -47,11 +47,11 @@ test("server: shared buffers, read-only areas, events and status", async () => {
     server.unregisterArea(SrvArea.DB, 10);
   }
   const codes: number[] = [];
-  for (let e = server.pickEvent(); e !== false; e = server.pickEvent()) codes.push(e.EvtCode);
+  for (let e = server.pickEvent(); e !== undefined; e = server.pickEvent()) codes.push(e.code);
   assert.ok(codes.includes(EVC_CLIENT_ADDED));
   assert.ok(codes.includes(EVC_DATA_READ));
   assert.ok(codes.includes(EVC_DATA_WRITE));
-  assert.deepEqual(server.getStatus().slice(0, 2), ["Running", "Run"]);
+  assert.deepEqual(server.getStatus(), { server: "running", cpu: "run", clients: 0 });
 });
 
 test("partner: BSEND fragments, USEND blocks and asynchronous receive", async () => {
@@ -62,18 +62,17 @@ test("partner: BSEND fragments, USEND blocks and asynchronous receive", async ()
   active.port = passive.port;
   await active.startTo("127.0.0.1", "127.0.0.1", 0x0101, 0x0102);
   try {
-    assert.equal(await passive.waitConnected(5), true);
+    assert.equal(await passive.waitConnected(5000), true);
     const block = Buffer.from(Array.from({ length: 3000 }, (_, i) => i & 0xff));
     active.rId = 7;
     active.setSendData(block);
-    const [sent, received] = await Promise.all([active.bSend(), passive.bRecv()]);
-    assert.equal(sent, 0);
-    assert.equal(received, 0);
+    const [, received] = await Promise.all([active.bSend(), passive.bRecv()]);
+    assert.equal(received, true);
     assert.deepEqual(passive.getRecvData(), block);
     assert.equal(passive.getRecvRId(), 7);
     passive.setUSendData(Buffer.from("abc"), Buffer.from("de"));
-    assert.equal(await passive.uSend(2), 0);
-    assert.equal(await active.bRecv(), 0);
+    await passive.uSend(2);
+    assert.equal(await active.bRecv(), true);
     assert.deepEqual(active.getURecvData(), [Buffer.from("abc"), Buffer.from("de"), undefined, undefined, 2]);
     assert.equal(passive.asBRecv(), 0);
     active.setSendData(Buffer.from("hello"));
@@ -82,7 +81,7 @@ test("partner: BSEND fragments, USEND blocks and asynchronous receive", async ()
     assert.equal(await passive.waitAsBRecvCompletion(5000), 0);
     assert.equal(passive.checkAsBRecvCompletion(), 0);
     assert.equal(passive.getRecvData()?.toString(), "hello");
-    assert.equal(await passive.bRecv(0.1), 1);
+    assert.equal(await passive.bRecv(100), false);
   } finally {
     await active.stop();
     await passive.stop();
@@ -119,7 +118,7 @@ class FakeStation extends Duplex {
 
 test("ppi: setup, V memory writes and reads through a serial station", async () => {
   const station = new FakeStation();
-  const client = await new PPIClient(new PPITransport(station, { timeout: 0.5 })).connect();
+  const client = await new PPIClient(new PPITransport(station, { timeout: 500 })).connect();
   assert.equal(client.pduLength, 240);
   await client.vWrite(4, Buffer.from([1, 2, 3]));
   assert.deepEqual(await client.vRead(3, 5), Buffer.from([0, 1, 2, 3, 0]));

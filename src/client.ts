@@ -4,6 +4,8 @@
  */
 
 import { AsyncLocalStorage } from "node:async_hooks";
+import { EventEmitter } from "node:events";
+import { abortable, type RequestOptions } from "./abort.js";
 import {
   S7Error,
   S7ConnectionError,
@@ -53,6 +55,7 @@ import {
   WordLen,
   type BlockInfo,
   type BlocksList,
+  type CpuState,
   type ProcessImagePartition,
   type S7CpInfo,
   type S7CpuInfo,
@@ -84,20 +87,44 @@ export interface ClientOptions {
   /** Reconnect and retry once when the connection drops during an operation. */
   autoReconnect?: boolean;
   maxRetries?: number;
-  /** Initial reconnection delay in seconds. */
+  /** Milliseconds before the second reconnection attempt (default 1000). */
   retryDelay?: number;
+  /** How much longer each further delay is (default 2). */
   backoffFactor?: number;
+  /** The longest delay between attempts in milliseconds (default 30000). */
   maxDelay?: number;
-  /** Seconds between liveness probes (0 disables them). */
+  /** Milliseconds between liveness probes (0, the default, disables them). */
   heartbeatInterval?: number;
+  /** Milliseconds to wait for the TCP and ISO connection (default 5000). */
+  connectTimeout?: number;
+  /** Milliseconds to wait for each reply (default 5000), as `Parameter.RecvTimeout`. */
+  receiveTimeout?: number;
   maxRequestsPerSecond?: number;
   rateLimitAlgorithm?: RateLimitAlgorithm;
   rateLimitBehavior?: RateLimitBehavior;
   rateLimitBurst?: number;
-  onDisconnect?: () => void;
-  onReconnect?: () => void;
-  /** Called after every top-level operation with its name, duration in seconds and whether it failed. */
-  onOperation?: (operation: string, seconds: number, error: boolean) => void;
+}
+
+/** The events of a {@link Client}. An error a listener throws is ignored. */
+export interface ClientEvents {
+  /** The connection was lost and the client is about to reconnect (with `autoReconnect`). */
+  disconnect: [];
+  /** The client reconnected. */
+  reconnect: [];
+  /** An operation ended: its name, duration in milliseconds and whether it failed. */
+  operation: [name: string, duration: number, failed: boolean];
+}
+
+/** Options of the area reads and writes. */
+export interface AreaOptions extends RequestOptions {
+  /** The word length of the elements (default: bytes, or timer and counter words). */
+  wordLen?: WordLen;
+}
+
+/** Options of the tag reads and writes. */
+export interface TagOptions extends RequestOptions {
+  /** The encoding of CHAR and STRING values (default `latin-1`). */
+  encoding?: string;
 }
 
 const BLOCK_TYPE_CODES: Record<number, number> = {
@@ -147,10 +174,13 @@ class Mutex {
   }
 }
 
-const sleep = (seconds: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+const sleep = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
-/** An S7 client for S7-300/400 and PUT/GET access on S7-1200/1500. */
-export class Client {
+/**
+ * An S7 client for S7-300/400 and PUT/GET access on S7-1200/1500. Every time and timeout is in milliseconds. Its
+ * events are {@link ClientEvents}.
+ */
+export class Client extends EventEmitter<ClientEvents> {
   static readonly MAX_VARS = 20;
 
   connection: ISOTCPConnection | undefined;
@@ -168,16 +198,11 @@ export class Client {
   multiReadMaxGap = 5;
   /** Merge and pack multi-variable reads (false sends one read per item). */
   useOptimizer = true;
-  /**
-   * Read requests that may be in flight at once. The client asks for it on connect and never sends more than the PLC
-   * grants (an S7-1215C and an S7-1512SP: 3). 1 sends one request at a time, as writes always go.
-   */
-  maxParallel = 8;
   /** The parallel jobs the PLC granted on connect. */
   private grantedParallel = 1;
 
   private execTime = 0;
-  private lastError = 0;
+  private parallel = 8;
   private readonly params = new Map<Parameter, number>([
     [Parameter.LocalPort, 0],
     [Parameter.RemotePort, 102],
@@ -190,15 +215,15 @@ export class Client {
     [Parameter.PDURequest, 960],
   ]);
   private readonly lock = new Mutex();
-  private readonly options: Required<
-    Omit<ClientOptions, "onDisconnect" | "onReconnect" | "onOperation" | "rateLimitBurst">
-  > &
+  private readonly options: Required<Omit<ClientOptions, "rateLimitBurst" | "connectTimeout" | "receiveTimeout">> &
     ClientOptions;
   private readonly rateLimiter: RequestRateLimiter;
   private heartbeat: NodeJS.Timeout | undefined;
   private alive = false;
   /** Set inside an operation, so that the operations it runs itself are not reported again. */
   private readonly operation = new AsyncLocalStorage<true>();
+  /** The signal that cancels the running operation; its requests check it before they are sent. */
+  private readonly signals = new AsyncLocalStorage<AbortSignal | undefined>();
   private reconnecting: Promise<void> | undefined;
   /** Counts connect and disconnect calls: a reconnection that one of them overtakes gives up. */
   private generation = 0;
@@ -206,12 +231,13 @@ export class Client {
   private routing: RoutingOptions | undefined;
 
   constructor(options: ClientOptions = {}) {
+    super();
     this.options = {
       autoReconnect: false,
       maxRetries: 3,
-      retryDelay: 1.0,
-      backoffFactor: 2.0,
-      maxDelay: 30.0,
+      retryDelay: 1000,
+      backoffFactor: 2,
+      maxDelay: 30_000,
       heartbeatInterval: 0,
       maxRequestsPerSecond: 0,
       rateLimitAlgorithm: "fixed",
@@ -223,6 +249,8 @@ export class Client {
       behavior: this.options.rateLimitBehavior,
       burstCapacity: this.options.rateLimitBurst,
     });
+    if (options.connectTimeout !== undefined) this.connectTimeout = options.connectTimeout;
+    if (options.receiveTimeout !== undefined) this.setParam(Parameter.RecvTimeout, options.receiveTimeout);
   }
 
   // ---- parameters ----
@@ -231,12 +259,33 @@ export class Client {
     return this.pduLength;
   }
 
+  /** Milliseconds the last operation took. */
   getExecTime(): number {
     return this.execTime;
   }
 
-  getLastError(): number {
-    return this.lastError;
+  /**
+   * Read requests that may be in flight at once, 8 unless set. The client asks for it on connect and never sends more
+   * than the PLC grants (an S7-1215C and an S7-1512SP: 3). 1 sends one request at a time, as writes always go.
+   */
+  get maxParallel(): number {
+    return this.parallel;
+  }
+
+  set maxParallel(requests: number) {
+    if (!Number.isInteger(requests) || requests < 1 || requests > 0xffff) {
+      throw new RangeError(`maxParallel must be an integer from 1 to 65535, got ${requests}`);
+    }
+    this.parallel = requests;
+  }
+
+  private emitSafely<K extends keyof ClientEvents>(event: K, ...args: ClientEvents[K]): void {
+    try {
+      // what a listener starts is not part of the operation, so its signal does not cancel it
+      this.signals.run(undefined, () => (this as EventEmitter).emit(event, ...args));
+    } catch {
+      // a failing listener must not change the operation's outcome
+    }
   }
 
   setConnectionParams(address: string, localTsap: number, remoteTsap: number): void {
@@ -265,19 +314,18 @@ export class Client {
     return this.params.get(param) ?? 0;
   }
 
-  setParam(param: Parameter, value: number): number {
+  setParam(param: Parameter, value: number): void {
     if (param === Parameter.RemotePort && this.connected) throw new Error("Cannot change RemotePort while connected");
     if (param === Parameter.PDURequest) this.pduLength = value;
     if (param === Parameter.RecvTimeout) {
       if (value <= 0) throw new RangeError(`RecvTimeout must be a positive number of milliseconds, got ${value}`);
-      this.connection?.setReceiveTimeout(value / 1000);
+      this.connection?.setReceiveTimeout(value);
     }
     this.params.set(param, value);
-    return 0;
   }
 
   private receiveTimeout(): number {
-    return (this.params.get(Parameter.RecvTimeout) ?? 5000) / 1000;
+    return this.params.get(Parameter.RecvTimeout) ?? 5000;
   }
 
   // ---- connection ----
@@ -287,23 +335,35 @@ export class Client {
     return this.options.heartbeatInterval <= 0 ? this.connected : this.alive;
   }
 
-  /** Seconds to wait for the TCP and ISO connection. */
-  connectTimeout = 5.0;
+  /** Milliseconds to wait for the TCP and ISO connection. */
+  connectTimeout = 5000;
 
   /** Connect to the CPU at RACK and SLOT. */
-  async connect(address: string, rack: number, slot: number, tcpPort = 102): Promise<this> {
+  async connect(
+    address: string,
+    rack: number,
+    slot: number,
+    tcpPort = 102,
+    options: RequestOptions = {},
+  ): Promise<this> {
     checkRackSlot(rack, slot);
     this.remoteTsap = (this.connectionType << 8) | (rack << 5) | slot;
     this.routing = undefined;
-    return this.connectWith(address, rack, slot, tcpPort, this.connectTimeout);
+    return this.connectWith(address, rack, slot, tcpPort, this.connectTimeout, options.signal);
   }
 
   /** Connect with explicit TSAPs (LOGO!, S7-200, CPs). */
-  async connectTsap(address: string, localTsap: number, remoteTsap: number | Uint8Array, tcpPort = 102): Promise<this> {
+  async connectTsap(
+    address: string,
+    localTsap: number,
+    remoteTsap: number | Uint8Array,
+    tcpPort = 102,
+    options: RequestOptions = {},
+  ): Promise<this> {
     this.localTsap = localTsap;
     this.remoteTsap = remoteTsap;
     this.routing = undefined;
-    return this.connectWith(address, 0, 0, tcpPort, this.connectTimeout);
+    return this.connectWith(address, 0, 0, tcpPort, this.connectTimeout, options.signal);
   }
 
   /** Connect through a gateway CPU to a CPU on another subnet. */
@@ -314,7 +374,7 @@ export class Client {
     subnet: number | string,
     destRack: number,
     destSlot: number,
-    options: { port?: number; timeout?: number; destAddress: number | string | Uint8Array },
+    options: { port?: number; timeout?: number; destAddress: number | string | Uint8Array } & RequestOptions,
   ): Promise<this> {
     checkRackSlot(routerRack, routerSlot);
     checkRackSlot(destRack, destSlot);
@@ -326,7 +386,14 @@ export class Client {
       destAddress: options.destAddress,
       connectionType: this.connectionType,
     };
-    return this.connectWith(host, routerRack, routerSlot, options.port ?? 102, options.timeout ?? this.connectTimeout);
+    return this.connectWith(
+      host,
+      routerRack,
+      routerSlot,
+      options.port ?? 102,
+      options.timeout ?? this.connectTimeout,
+      options.signal,
+    );
   }
 
   private newConnection(): ISOTCPConnection {
@@ -341,7 +408,9 @@ export class Client {
     slot: number,
     tcpPort: number,
     timeout: number,
+    signal: AbortSignal | undefined,
   ): Promise<this> {
+    signal?.throwIfAborted();
     await this.disconnect();
     const generation = this.generation;
     this.host = address;
@@ -351,10 +420,11 @@ export class Client {
     this.params.set(Parameter.RemotePort, tcpPort);
     try {
       const started = Date.now();
-      await this.openConnection(timeout, generation);
+      await this.openConnection(timeout, generation, signal);
       this.execTime = Date.now() - started;
       this.startHeartbeat();
     } catch (e) {
+      signal?.throwIfAborted();
       if (e instanceof S7Error) throw e;
       throw new S7ConnectionError(`Connection failed: ${errorText(e)}`, undefined, { cause: e });
     }
@@ -362,8 +432,10 @@ export class Client {
   }
 
   /** Open a connection, negotiate the PDU length and only then hand the connection to the operations. */
-  private async openConnection(timeout: number, generation: number): Promise<void> {
+  private async openConnection(timeout: number, generation: number, signal?: AbortSignal): Promise<void> {
     const conn = this.newConnection();
+    const onAbort = (): void => conn.destroy();
+    signal?.addEventListener("abort", onAbort, { once: true });
     try {
       await conn.connect(timeout);
       conn.setReceiveTimeout(this.receiveTimeout());
@@ -373,13 +445,15 @@ export class Client {
     } catch (e) {
       await conn.disconnect();
       throw e;
+    } finally {
+      signal?.removeEventListener("abort", onAbort);
     }
     this.connection = conn;
     this.connected = true;
     this.alive = true;
   }
 
-  async disconnect(): Promise<number> {
+  async disconnect(): Promise<void> {
     this.generation++;
     this.stopHeartbeat();
     const conn = this.connection;
@@ -388,7 +462,6 @@ export class Client {
     this.alive = false;
     this.optPlan = undefined;
     if (conn !== undefined) await conn.disconnect();
-    return 0;
   }
 
   /** Whether the client is connected and the TCP connection is open. */
@@ -404,19 +477,19 @@ export class Client {
     const request = this.protocol.buildSetupCommunicationRequest(this.maxParallel, this.maxParallel, this.pduLength);
     await this.sendData(conn, request);
     const response = await this.receiveReply(conn, request);
-    const negotiated = response.parameters?.pdu_length;
+    const negotiated = response.parameters?.pduLength;
     if (negotiated !== undefined) {
       this.pduLength = negotiated < 64 ? 240 : negotiated;
       this.params.set(Parameter.PDURequest, this.pduLength);
     }
-    this.grantedParallel = Math.min(response.parameters?.max_amq_caller ?? 1, response.parameters?.max_amq_callee ?? 1);
+    this.grantedParallel = Math.min(response.parameters?.maxAmqCaller ?? 1, response.parameters?.maxAmqCallee ?? 1);
   }
 
   private startHeartbeat(): void {
     if (this.options.heartbeatInterval <= 0) return;
     this.stopHeartbeat();
     this.alive = true;
-    this.heartbeat = setInterval(() => void this.heartbeatTick(), this.options.heartbeatInterval * 1000);
+    this.heartbeat = setInterval(() => void this.heartbeatTick(), this.options.heartbeatInterval);
     this.heartbeat.unref();
   }
 
@@ -451,7 +524,10 @@ export class Client {
 
   /** Reconnect once for every operation that lost the connection. */
   private doReconnect(): Promise<void> {
-    this.reconnecting ??= this.reconnect().finally(() => (this.reconnecting = undefined));
+    // the reconnection and its heartbeat serve every operation, so the signal of the one that starts it does not count
+    this.reconnecting ??= this.signals
+      .run(undefined, () => this.reconnect())
+      .finally(() => (this.reconnecting = undefined));
     return this.reconnecting;
   }
 
@@ -459,11 +535,7 @@ export class Client {
     if (this.connected && this.connection?.checkConnection()) return;
     const generation = this.generation;
     this.alive = false;
-    try {
-      this.options.onDisconnect?.();
-    } catch {
-      // callbacks must not break reconnection
-    }
+    this.emitSafely("disconnect");
     let delay = this.options.retryDelay;
     let lastError: unknown;
     for (let attempt = 1; attempt <= this.options.maxRetries; attempt++) {
@@ -473,11 +545,7 @@ export class Client {
       if (generation !== this.generation) throw new S7ConnectionError("Disconnected while reconnecting");
       try {
         await this.openConnection(this.connectTimeout, generation);
-        try {
-          this.options.onReconnect?.();
-        } catch {
-          // ignore
-        }
+        this.emitSafely("reconnect");
         return;
       } catch (e) {
         lastError = e;
@@ -522,8 +590,10 @@ export class Client {
 
   private async sendReceive(request: Buffer, maxStaleRetries = 3, sent?: boolean[]): Promise<S7Response> {
     return this.lock.run(async () => {
+      await this.rateLimiter.acquire();
+      this.signals.getStore()?.throwIfAborted();
       const conn = this.getConnection();
-      await this.sendData(conn, request);
+      await conn.sendData(request);
       sent?.push(true);
       return this.receiveReply(conn, request, maxStaleRetries);
     });
@@ -564,8 +634,7 @@ export class Client {
   }
 
   private async instrumented<T>(operation: string, fn: () => Promise<T>): Promise<T> {
-    const hook = this.options.onOperation;
-    if (hook === undefined || this.operation.getStore() === true) return fn();
+    if (this.listenerCount("operation") === 0 || this.operation.getStore() === true) return fn();
     const started = performance.now();
     let error = false;
     try {
@@ -574,12 +643,14 @@ export class Client {
       error = true;
       throw e;
     } finally {
-      try {
-        hook(operation, (performance.now() - started) / 1000, error);
-      } catch {
-        // a failing hook must not change the operation's outcome
-      }
+      this.emitSafely("operation", operation, performance.now() - started, error);
     }
+  }
+
+  /** Run FN so that SIGNAL cancels it: see {@link RequestOptions}. */
+  private cancellable<T>(signal: AbortSignal | undefined, fn: () => Promise<T>): Promise<T> {
+    if (signal === undefined) return fn();
+    return abortable(signal, () => this.signals.run(signal, fn));
   }
 
   private requireConnected(): void {
@@ -622,7 +693,23 @@ export class Client {
   }
 
   /** Read SIZE elements of an area (bytes, or timer/counter words), split over as many requests as the PDU needs. */
-  async readArea(area: Area, dbNumber: number, start: number, size: number, wordLen?: WordLen): Promise<Buffer> {
+  async readArea(
+    area: Area,
+    dbNumber: number,
+    start: number,
+    size: number,
+    options: AreaOptions = {},
+  ): Promise<Buffer> {
+    return this.cancellable(options.signal, () => this.readElements(area, dbNumber, start, size, options.wordLen));
+  }
+
+  private async readElements(
+    area: Area,
+    dbNumber: number,
+    start: number,
+    size: number,
+    wordLen?: WordLen,
+  ): Promise<Buffer> {
     return this.instrumented("read_area", async () => {
       const started = Date.now();
       const s7Area = this.mapArea(area);
@@ -645,7 +732,23 @@ export class Client {
   }
 
   /** Write bytes (or timer/counter words) to an area, split over as many requests as the PDU needs. */
-  async writeArea(area: Area, dbNumber: number, start: number, data: Uint8Array, wordLen?: WordLen): Promise<number> {
+  async writeArea(
+    area: Area,
+    dbNumber: number,
+    start: number,
+    data: Uint8Array,
+    options: AreaOptions = {},
+  ): Promise<void> {
+    return this.cancellable(options.signal, () => this.writeElements(area, dbNumber, start, data, options.wordLen));
+  }
+
+  private async writeElements(
+    area: Area,
+    dbNumber: number,
+    start: number,
+    data: Uint8Array,
+    wordLen?: WordLen,
+  ): Promise<void> {
     return this.instrumented("write_area", async () => {
       const started = Date.now();
       const s7Area = this.mapArea(area);
@@ -665,24 +768,22 @@ export class Client {
         offset += chunk.length;
       } while (offset < data.length);
       this.execTime = Date.now() - started;
-      return 0;
     });
   }
 
-  async dbRead(dbNumber: number, start: number, size: number): Promise<Buffer> {
-    return this.readArea(Area.DB, dbNumber, start, size);
+  async dbRead(dbNumber: number, start: number, size: number, options: RequestOptions = {}): Promise<Buffer> {
+    return this.readArea(Area.DB, dbNumber, start, size, { signal: options.signal });
   }
 
-  async dbWrite(dbNumber: number, start: number, data: Uint8Array): Promise<number> {
-    await this.writeArea(Area.DB, dbNumber, start, data);
-    return 0;
+  async dbWrite(dbNumber: number, start: number, data: Uint8Array, options: RequestOptions = {}): Promise<void> {
+    await this.writeArea(Area.DB, dbNumber, start, data, { signal: options.signal });
   }
 
   /** The whole DB (its size from block info when SIZE is 0). */
   async dbGet(dbNumber: number, size = 0): Promise<Buffer> {
     if (size <= 0) {
       const info = await this.getBlockInfo(Block.DB, dbNumber);
-      size = info.MC7Size > 0 ? info.MC7Size : 65536;
+      size = info.mc7Size > 0 ? info.mc7Size : 65536;
     }
     try {
       return await this.dbRead(dbNumber, 0, size);
@@ -699,10 +800,10 @@ export class Client {
   }
 
   /** Fill a DB with one byte value. */
-  async dbFill(dbNumber: number, filler: number, size = 0): Promise<number> {
+  async dbFill(dbNumber: number, filler: number, size = 0): Promise<void> {
     if (size <= 0) {
       const info = await this.getBlockInfo(Block.DB, dbNumber);
-      size = info.MC7Size > 0 ? info.MC7Size : 65536;
+      size = info.mc7Size > 0 ? info.mc7Size : 65536;
     }
     return this.dbWrite(dbNumber, 0, Buffer.alloc(size, filler));
   }
@@ -710,33 +811,33 @@ export class Client {
   abRead(start: number, size: number): Promise<Buffer> {
     return this.readArea(Area.PA, 0, start, size);
   }
-  abWrite(start: number, data: Uint8Array): Promise<number> {
+  abWrite(start: number, data: Uint8Array): Promise<void> {
     return this.writeArea(Area.PA, 0, start, data);
   }
   ebRead(start: number, size: number): Promise<Buffer> {
     return this.readArea(Area.PE, 0, start, size);
   }
-  ebWrite(start: number, size: number, data: Uint8Array): Promise<number> {
-    return this.writeArea(Area.PE, 0, start, data.subarray(0, size));
+  ebWrite(start: number, data: Uint8Array): Promise<void> {
+    return this.writeArea(Area.PE, 0, start, data);
   }
   mbRead(start: number, size: number): Promise<Buffer> {
     return this.readArea(Area.MK, 0, start, size);
   }
-  mbWrite(start: number, size: number, data: Uint8Array): Promise<number> {
-    return this.writeArea(Area.MK, 0, start, data.subarray(0, size));
+  mbWrite(start: number, data: Uint8Array): Promise<void> {
+    return this.writeArea(Area.MK, 0, start, data);
   }
   tmRead(start: number, size: number): Promise<Buffer> {
     return this.readArea(Area.TM, 0, start, size);
   }
-  async tmWrite(start: number, size: number, data: Uint8Array): Promise<number> {
-    if (data.length !== size * 2) throw new RangeError(`Data length ${data.length} doesn't match size ${size * 2}`);
+  /** Write timers from number START, two bytes each. */
+  tmWrite(start: number, data: Uint8Array): Promise<void> {
     return this.writeArea(Area.TM, 0, start, data);
   }
   ctRead(start: number, size: number): Promise<Buffer> {
     return this.readArea(Area.CT, 0, start, size);
   }
-  async ctWrite(start: number, size: number, data: Uint8Array): Promise<number> {
-    if (data.length !== size * 2) throw new RangeError(`Data length ${data.length} doesn't match size ${size * 2}`);
+  /** Write counters from number START, two bytes each. */
+  ctWrite(start: number, data: Uint8Array): Promise<void> {
     return this.writeArea(Area.CT, 0, start, data);
   }
 
@@ -838,7 +939,7 @@ export class Client {
     start: number,
     values: number[],
     format: "f" | "d" | "h" | "H" | "i" | "I" | "b" | "B" = "f",
-  ): Promise<number> {
+  ): Promise<void> {
     const size = { f: 4, d: 8, h: 2, H: 2, i: 4, I: 4, b: 1, B: 1 }[format];
     const data = Buffer.alloc(size * values.length);
     values.forEach((v, i) => writeFormat(data, i * size, format, v));
@@ -854,40 +955,48 @@ export class Client {
   }
 
   /** Read a tag such as `DB1:10:INT` or `DB1,REAL4`. */
-  async readTag(tag: Tag | string, encoding = "latin-1"): Promise<TagValue> {
+  async readTag(tag: Tag | string, options: TagOptions = {}): Promise<TagValue> {
     const t = Client.resolveTag(tag);
-    return decodeTag(t, await this.readArea(t.area, t.dbNumber, t.byteOffset, t.size), encoding);
+    const data = await this.readArea(t.area, t.dbNumber, t.byteOffset, t.size, { signal: options.signal });
+    return decodeTag(t, data, options.encoding ?? "latin-1");
   }
 
   /** Write a tag; a BOOL keeps the other bits of its bytes. */
-  async writeTag(tag: Tag | string, value: TagValue, encoding = "latin-1"): Promise<number> {
+  async writeTag(tag: Tag | string, value: TagValue, options: TagOptions = {}): Promise<void> {
+    const { signal, encoding = "latin-1" } = options;
     const t = Client.resolveTag(tag);
     const size = t.size;
     const buf = Buffer.alloc(size);
     if (t.datatype.toUpperCase() === "BOOL")
-      (await this.readArea(t.area, t.dbNumber, t.byteOffset, size)).copy(buf, 0, 0, size);
+      (await this.readArea(t.area, t.dbNumber, t.byteOffset, size, { signal })).copy(buf, 0, 0, size);
     encodeTag(t, buf, value, encoding);
-    return this.writeArea(t.area, t.dbNumber, t.byteOffset, buf);
+    return this.writeArea(t.area, t.dbNumber, t.byteOffset, buf, { signal });
   }
 
   /** Read several tags with as few requests as the optimizer can plan. */
-  async readTags(tags: Array<Tag | string>, encoding = "latin-1"): Promise<TagValue[]> {
+  async readTags(tags: Array<Tag | string>, options: TagOptions = {}): Promise<TagValue[]> {
     const resolved = tags.map(Client.resolveTag);
-    const [, data] = await this.readMultiVars(
+    const data = await this.readMultiVars(
       resolved.map((t) => ({ area: t.area, dbNumber: t.dbNumber, start: t.byteOffset, size: t.size })),
+      { signal: options.signal },
     );
-    return resolved.map((t, i) => decodeTag(t, data[i], encoding));
+    return resolved.map((t, i) => decodeTag(t, data[i], options.encoding ?? "latin-1"));
   }
 
   // ---- multi-variable ----
 
   /**
    * Read several items. Byte-addressed items are merged and packed into multi-item requests by the
-   * optimizer (when `useOptimizer` is set); timers and counters are read one by one.
+   * optimizer (when `useOptimizer` is set); timers and counters are read one by one. The results are in the order of
+   * ITEMS.
    */
-  async readMultiVars(items: ReadVarItem[]): Promise<[number, Buffer[]]> {
+  async readMultiVars(items: ReadVarItem[], options: RequestOptions = {}): Promise<Buffer[]> {
+    return this.cancellable(options.signal, () => this.readItems(items));
+  }
+
+  private async readItems(items: ReadVarItem[]): Promise<Buffer[]> {
     return this.instrumented("read_multi_vars", async () => {
-      if (items.length === 0) return [0, []] as [number, Buffer[]];
+      if (items.length === 0) return [];
       const byteIndices = items
         .map((d, i) => [d, i] as const)
         .filter(([d]) => d.area !== Area.CT && d.area !== Area.TM)
@@ -900,7 +1009,7 @@ export class Client {
       if (!optimized) {
         const out: Buffer[] = [];
         for (const d of items) out.push(await this.readArea(d.area, d.dbNumber ?? 0, d.start, d.size));
-        return [0, out] as [number, Buffer[]];
+        return out;
       }
       const byteResults = await this.readMultiVarsOptimized(byteIndices.map((i) => items[i]));
       const out: Buffer[] = [];
@@ -909,7 +1018,7 @@ export class Client {
         const d = items[i];
         out.push(byteSet.has(i) ? byteResults[next++] : await this.readArea(d.area, d.dbNumber ?? 0, d.start, d.size));
       }
-      return [0, out] as [number, Buffer[]];
+      return out;
     });
   }
 
@@ -998,7 +1107,9 @@ export class Client {
     let next = 0;
     let unexpected = 0;
     let failure: { index: number; error: unknown } | undefined;
+    const signal = this.signals.getStore();
     for (;;) {
+      if (signal?.aborted && next < count) failure ??= { index: next, error: signal.reason };
       const burst: Buffer[] = [];
       while (failure === undefined && next < count && pending.size < window) {
         const pdu = build(next);
@@ -1029,9 +1140,12 @@ export class Client {
   }
 
   /** Write several items (at most MAX_VARS), checking every range before the first request. */
-  async writeMultiVars(items: WriteVarItem[]): Promise<number> {
+  async writeMultiVars(items: WriteVarItem[], options: RequestOptions = {}): Promise<void> {
+    return this.cancellable(options.signal, () => this.writeItems(items));
+  }
+
+  private async writeItems(items: WriteVarItem[]): Promise<void> {
     return this.instrumented("write_multi_vars", async () => {
-      if (items.length === 0) return 0;
       if (items.length > Client.MAX_VARS)
         throw new RangeError(`Too many items: ${items.length} exceeds MAX_VARS (${Client.MAX_VARS})`);
       for (const d of items) {
@@ -1039,17 +1153,17 @@ export class Client {
         checkAddressRange(d.start, wl, Math.ceil(d.data.length / getSizeBytes(wl)));
       }
       for (const d of items) await this.writeArea(d.area, d.dbNumber ?? 0, d.start, d.data);
-      return 0;
     });
   }
 
   // ---- blocks ----
 
   private checkReturnCode(response: S7Response, what: string): void {
-    const rc = response.data?.return_code ?? 0xff;
+    const rc = response.data?.returnCode ?? 0xff;
     if (rc !== 0xff)
       throw new S7ProtocolError(
         `${what} failed: ${getReturnCodeDescription(rc)} (0x${rc.toString(16).padStart(2, "0")})`,
+        rc,
       );
   }
 
@@ -1071,14 +1185,14 @@ export class Client {
   ): Promise<Buffer[]> {
     const out: Buffer[] = [];
     let params = first.parameters;
-    const reference = params?.data_unit_reference;
-    for (let i = 0; (params?.last_data_unit ?? 0) !== 0; i++) {
+    const reference = params?.dataUnitReference;
+    for (let i = 0; (params?.lastDataUnit ?? 0) !== 0; i++) {
       if (i >= MAX_FOLLOWUPS) throw new S7ProtocolError(`The answer has more than ${MAX_FOLLOWUPS} fragments`);
       const response = await this.sendReceive(
         this.protocol.buildUserdataFollowupRequest(
           params?.group ?? group,
           params?.subfunction ?? subfunction,
-          params?.sequence_number ?? 0,
+          params?.sequenceNumber ?? 0,
         ),
       );
       this.protocol.checkUserdataResponse(response, group, subfunction);
@@ -1105,10 +1219,10 @@ export class Client {
     ];
     const combined: S7Response = {
       sequence: 0,
-      param_length: 0,
-      data_length: 0,
+      paramLength: 0,
+      dataLength: 0,
       parameters: null,
-      error_code: 0,
+      errorCode: 0,
       data: { data: Buffer.concat(parts) },
     };
     return this.protocol.parseListBlocksOfTypeResponse(combined).slice(0, maxCount);
@@ -1137,7 +1251,7 @@ export class Client {
   private async uploadBlock(typeCode: number, blockNum: number, includeBlockHeader: boolean): Promise<Buffer> {
     this.requireConnected();
     const start = await this.sendReceive(this.protocol.buildStartUploadRequest(typeCode, blockNum));
-    const { upload_id: uploadId } = this.protocol.parseStartUploadResponse(start);
+    const { uploadId: uploadId } = this.protocol.parseStartUploadResponse(start);
     const parts: Buffer[] = [];
     for (let i = 0; ; i++) {
       if (i >= 1000) throw new S7ProtocolError("Upload response exceeded fragment limit");
@@ -1158,17 +1272,16 @@ export class Client {
     return this.instrumented("upload", async () => mc7Code(await this.uploadBlock(0x41, blockNum, true)));
   }
 
-  /** Upload a whole block, header included: the bytes and their length. */
-  async fullUpload(blockType: Block, blockNum: number): Promise<[Buffer, number]> {
-    const data = await this.uploadBlock(BLOCK_TYPE_CODES[blockType] ?? 0x41, blockNum, true);
-    return [data, data.length];
+  /** Upload a whole block, header included. */
+  async fullUpload(blockType: Block, blockNum: number): Promise<Buffer> {
+    return this.uploadBlock(BLOCK_TYPE_CODES[blockType] ?? 0x41, blockNum, true);
   }
 
   /**
    * Download DATA into a DB. The PLC drives the transfer: it asks for each fragment with a job of its own.
    * BLOCK_NUM defaults to the number in the block header (bytes 6..7).
    */
-  async download(data: Uint8Array, blockNum = -1): Promise<number> {
+  async download(data: Uint8Array, blockNum = -1): Promise<void> {
     return this.instrumented("download", async () => {
       this.requireConnected();
       if (blockNum === -1) blockNum = data.length >= 8 ? (data[6] << 8) | data[7] : 1;
@@ -1179,8 +1292,8 @@ export class Client {
         const ack = this.protocol.parseResponse(await conn.receiveData());
         if (
           ack.sequence !== request.readUInt16BE(4) ||
-          ack.raw_parameters === undefined ||
-          Buffer.compare(ack.raw_parameters, Buffer.from([0x1a])) !== 0
+          ack.rawParameters === undefined ||
+          Buffer.compare(ack.rawParameters, Buffer.from([0x1a])) !== 0
         ) {
           throw new S7ProtocolError("Invalid request-download acknowledgement");
         }
@@ -1205,48 +1318,58 @@ export class Client {
           throw e;
         }
       });
-      return 0;
     });
   }
 
   /** Delete a block. */
-  async delete(blockType: Block, blockNum: number): Promise<number> {
+  async delete(blockType: Block, blockNum: number): Promise<void> {
     this.requireConnected();
     const response = await this.sendReceive(
       this.protocol.buildDeleteBlockRequest(BLOCK_TYPE_CODES[blockType] ?? 0x41, blockNum),
     );
     this.protocol.checkControlResponse(response);
-    return 0;
   }
 
   // ---- CPU control ----
 
-  async plcStop(): Promise<number> {
+  async plcStop(): Promise<void> {
     this.protocol.checkControlResponse(await this.sendReceive(this.protocol.buildPlcControlRequest("stop")));
-    return 0;
   }
 
-  async plcHotStart(): Promise<number> {
+  async plcHotStart(): Promise<void> {
     this.protocol.checkControlResponse(await this.sendReceive(this.protocol.buildPlcControlRequest("hot_start")));
-    return 0;
   }
 
-  async plcColdStart(): Promise<number> {
+  async plcColdStart(): Promise<void> {
     this.protocol.checkControlResponse(await this.sendReceive(this.protocol.buildPlcControlRequest("cold_start")));
-    return 0;
   }
 
-  /** Compress the CPU's memory (TIMEOUT in milliseconds is informational). */
-  async compress(_timeout = 0): Promise<number> {
+  /** Compress the CPU's memory, waiting at most TIMEOUT milliseconds (default: the receive timeout) for the CPU. */
+  async compress(timeout?: number): Promise<void> {
     this.requireConnected();
-    this.protocol.checkControlResponse(await this.sendReceive(this.protocol.buildCompressRequest()));
-    return 0;
+    await this.slowControl(this.protocol.buildCompressRequest(), timeout);
   }
 
-  async copyRamToRom(_timeout = 0): Promise<number> {
+  /** Copy RAM to ROM, waiting at most TIMEOUT milliseconds (default: the receive timeout) for the CPU. */
+  async copyRamToRom(timeout?: number): Promise<void> {
     this.requireConnected();
-    this.protocol.checkControlResponse(await this.sendReceive(this.protocol.buildCopyRamToRomRequest()));
-    return 0;
+    await this.slowControl(this.protocol.buildCopyRamToRomRequest(), timeout);
+  }
+
+  /** A control request that may take longer than other requests. */
+  private async slowControl(request: Buffer, timeout = this.receiveTimeout()): Promise<void> {
+    if (!(timeout > 0)) throw new RangeError(`The timeout must be positive, got ${timeout}`);
+    const response = await this.lock.run(async () => {
+      const conn = this.getConnection();
+      await this.sendData(conn, request);
+      conn.setReceiveTimeout(timeout);
+      try {
+        return await this.receiveReply(conn, request);
+      } finally {
+        conn.setReceiveTimeout(this.receiveTimeout());
+      }
+    });
+    this.protocol.checkControlResponse(response);
   }
 
   // ---- clock ----
@@ -1259,31 +1382,30 @@ export class Client {
   }
 
   /** Set the CPU clock (a Date is sent in local time, as python-snap7 sends a naive datetime). */
-  async setPlcDatetime(dt: Date | PlcDateTime): Promise<number> {
+  async setPlcDatetime(dt: Date | PlcDateTime): Promise<void> {
     this.requireConnected();
     const response = await this.sendReceive(this.protocol.buildSetClockRequest(dt));
     this.protocol.checkUserdataResponse(response, S7UserDataGroup.TIME, S7UserDataSubfunction.SET_CLOCK, {
       acceptNullAck: true,
     });
-    return 0;
   }
 
-  async setPlcSystemDatetime(): Promise<number> {
+  async setPlcSystemDatetime(): Promise<void> {
     return this.setPlcDatetime(new Date());
   }
 
   // ---- SZL ----
 
   /** Read an SZL partial list, following fragments. */
-  async readSzl(szlId: number, index = 0): Promise<S7SZL> {
+  async readSzl(szlId: number, index = 0, options: RequestOptions = {}): Promise<S7SZL> {
     this.requireConnected();
+    return this.cancellable(options.signal, () => this.readPartialList(szlId, index));
+  }
+
+  private async readPartialList(szlId: number, index: number): Promise<S7SZL> {
     const response = await this.sendReceive(this.protocol.buildReadSzlRequest(szlId, index));
     this.protocol.checkUserdataResponse(response, S7UserDataGroup.SZL, S7UserDataSubfunction.READ_SZL);
-    const rc = response.data?.return_code ?? 0xff;
-    if (rc !== 0xff)
-      throw new S7ProtocolError(
-        `Read SZL failed: ${getReturnCodeDescription(rc)} (0x${rc.toString(16).padStart(2, "0")})`,
-      );
+    this.checkReturnCode(response, "Read SZL");
     const first = this.protocol.parseReadSzlResponse(response);
     const rest = await this.followups(
       response,
@@ -1292,42 +1414,42 @@ export class Client {
       (r) => this.protocol.parseReadSzlResponse(r, false).data,
     );
     const data = Buffer.concat([first.data, ...rest]);
-    return { Header: { LengthDR: data.length, NDR: 1 }, Data: data };
+    return { lengthDr: data.length, nDr: 1, data };
   }
 
   /** The SZL ids the CPU offers (SZL 0x0000), two bytes each, without the SZL header, as python-snap7. */
   async readSzlList(): Promise<Buffer> {
-    return szlListIds((await this.readSzl(0, 0)).Data);
+    return szlListIds((await this.readSzl(0, 0)).data);
   }
 
   async getCpuInfo(): Promise<S7CpuInfo> {
     this.requireConnected();
-    return parseCpuInfoSzl((await this.readSzl(0x001c, 0)).Data);
+    return parseCpuInfoSzl((await this.readSzl(0x001c, 0)).data);
   }
 
-  /** `S7CpuStatusRun`, `S7CpuStatusStop` or `S7CpuStatusUnknown`. */
-  async getCpuState(): Promise<string> {
-    return parseCpuStateSzl((await this.readSzl(0x0424, 0)).Data);
+  /** The CPU state (SZL 0x0424). */
+  async getCpuState(): Promise<CpuState> {
+    return parseCpuStateSzl((await this.readSzl(0x0424, 0)).data);
   }
 
   async getCpInfo(): Promise<S7CpInfo> {
     this.requireConnected();
-    return parseCpInfoSzl((await this.readSzl(0x0131, 1)).Data);
+    return parseCpInfoSzl((await this.readSzl(0x0131, 1)).data);
   }
 
   async getOrderCode(): Promise<S7OrderCode> {
     this.requireConnected();
-    return parseOrderCodeSzl((await this.readSzl(0x0011, 0)).Data);
+    return parseOrderCodeSzl((await this.readSzl(0x0011, 0)).data);
   }
 
   async getProtection(): Promise<S7Protection> {
     this.requireConnected();
-    return parseProtectionSzl((await this.readSzl(0x0232, 4)).Data);
+    return parseProtectionSzl((await this.readSzl(0x0232, 4)).data);
   }
 
   /** The diagnostic buffer (SZL 0x00A0), newest first. */
   async readDiagnosticBuffer(): Promise<DiagnosticEntry[]> {
-    return parseDiagnosticBuffer(diagnosticBufferRecords((await this.readSzl(0x00a0, 0)).Data));
+    return parseDiagnosticBuffer(diagnosticBufferRecords((await this.readSzl(0x00a0, 0)).data));
   }
 
   // ---- force ----
@@ -1362,12 +1484,12 @@ export class Client {
       throw new RangeError(`OB number ${ob} is out of range`);
     }
     const szl = ob === undefined ? await this.readSzl(0x0025, 0) : await this.readSzl(0x0225, ob);
-    return processImagePartitions(szl.Data);
+    return processImagePartitions(szl.data);
   }
 
   // ---- security ----
 
-  async setSessionPassword(password: string): Promise<number> {
+  async setSessionPassword(password: string): Promise<void> {
     this.requireConnected();
     const response = await this.sendReceive(
       this.protocol.buildSetSessionPasswordRequest(S7Protocol.encodePassword(password)),
@@ -1378,10 +1500,9 @@ export class Client {
       S7UserDataSubfunction.SET_SESSION_PASSWORD,
       { acceptNullAck: true },
     );
-    return 0;
   }
 
-  async clearSessionPassword(): Promise<number> {
+  async clearSessionPassword(): Promise<void> {
     this.requireConnected();
     const response = await this.sendReceive(this.protocol.buildClearSessionPasswordRequest());
     this.protocol.checkUserdataResponse(
@@ -1390,7 +1511,6 @@ export class Client {
       S7UserDataSubfunction.CLEAR_SESSION_PASSWORD,
       { acceptNullAck: true },
     );
-    return 0;
   }
 
   /** Send a raw S7 PDU and return the raw reply PDU. */
@@ -1455,8 +1575,8 @@ function writeFormat(b: Buffer, at: number, format: string, v: number): void {
 /**
  * The block info of a whole block, without a PLC (native Snap7's `Cli_GetPgBlockInfo`): the 36-byte
  * compact header, whose load size must equal the block's length, the MC7 code and the 56-byte footer
- * with the author, family and name (8 bytes each). BlkType and SubBlkType are both the header's
- * sub-block type (0x0A for a DB), as Snap7 reports it; CheckSum and Version are 0, as Snap7 leaves
+ * with the author, family and name (8 bytes each). `blkType` and `subBlkType` are both the header's
+ * sub-block type (0x0A for a DB), as Snap7 reports it; `checksum` and `version` are 0, as Snap7 leaves
  * them; the dates are the header's raw six bytes.
  */
 export function pgBlockInfo(data: Uint8Array): BlockInfo {
@@ -1468,21 +1588,21 @@ export function pgBlockInfo(data: Uint8Array): BlockInfo {
   if (36 + mc7 + 56 > b.length) throw new S7ProtocolError(`MC7 code of ${mc7} bytes leaves no room for the footer`);
   const footer = b.length - 56;
   return {
-    BlkType: b[5],
-    SubBlkType: b[5],
-    BlkNumber: b.readUInt16BE(6),
-    BlkLang: b[4],
-    BlkFlags: b[3],
-    MC7Size: mc7,
-    LoadSize: load,
-    LocalData: b.readUInt16BE(32),
-    SBBLength: b.readUInt16BE(28),
-    CheckSum: 0,
-    Version: 0,
-    CodeDate: Buffer.from(b.subarray(16, 22)),
-    IntfDate: Buffer.from(b.subarray(22, 28)),
-    Author: Buffer.from(b.subarray(footer + 20, footer + 28)),
-    Family: Buffer.from(b.subarray(footer + 28, footer + 36)),
-    Header: Buffer.from(b.subarray(footer + 36, footer + 44)),
+    blkType: b[5],
+    subBlkType: b[5],
+    blkNumber: b.readUInt16BE(6),
+    blkLang: b[4],
+    blkFlags: b[3],
+    mc7Size: mc7,
+    loadSize: load,
+    localData: b.readUInt16BE(32),
+    sbbLength: b.readUInt16BE(28),
+    checksum: 0,
+    version: 0,
+    codeDate: Buffer.from(b.subarray(16, 22)),
+    intfDate: Buffer.from(b.subarray(22, 28)),
+    author: Buffer.from(b.subarray(footer + 20, footer + 28)),
+    family: Buffer.from(b.subarray(footer + 28, footer + 36)),
+    header: Buffer.from(b.subarray(footer + 36, footer + 44)),
   };
 }

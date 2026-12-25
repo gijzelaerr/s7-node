@@ -4,6 +4,7 @@
  * those of frames.ts; the received frames are read as leniently as python-snap7 reads them.
  */
 
+import { EventEmitter } from "node:events";
 import * as net from "node:net";
 import { ISOTCPConnection, SocketReader } from "../connection.js";
 import { S7ConnectionError, S7Error } from "../errors.js";
@@ -128,7 +129,16 @@ export function parsePartnerAck(pdu: Uint8Array): [number, number] {
 
 const sleep = (ms: number): Promise<void> => new Promise((r) => setTimeout(r, ms));
 
-export class Partner {
+/** The events of a {@link Partner}. An error a listener throws is ignored. */
+export interface PartnerEvents {
+  /** A BSEND block or the first block of a USEND frame arrived. */
+  receive: [data: Buffer];
+  /** A background BSEND ended: 0, or -1 when it failed. */
+  sent: [result: number];
+}
+
+/** A peer-to-peer partner. Every time and timeout is in milliseconds. Its events are {@link PartnerEvents}. */
+export class Partner extends EventEmitter<PartnerEvents> {
   localIp = "0.0.0.0";
   remoteIp = "";
   localTsap = 0x0100;
@@ -140,8 +150,8 @@ export class Partner {
   pduLength = 480;
   /** The R-ID sent with BSEND and USEND. */
   rId = 0;
-  /** Seconds an asynchronous receive waits for each first frame before it looks again. */
-  recvTimeout = 0.2;
+  /** Milliseconds an asynchronous receive waits for each first frame before it looks again. */
+  recvTimeout = 200;
   connected = false;
   running = false;
   bytesSent = 0;
@@ -162,8 +172,6 @@ export class Partner {
   private recvData: (Buffer | undefined)[] = [undefined, undefined, undefined, undefined];
   private recvCount = 0;
   private recvRId = 0;
-  private recvCallback: ((data: Buffer) => void) | undefined;
-  private sendCallback: ((result: number) => void) | undefined;
   private io: Promise<unknown> = Promise.resolve();
   private asyncSend: Promise<number> | undefined;
   private asyncSendResult = 0;
@@ -172,16 +180,26 @@ export class Partner {
   private asyncRecvQueue: Received[] = [];
   private stopping = false;
 
-  constructor(readonly active = false) {}
+  constructor(readonly active = false) {
+    super();
+  }
+
+  private emitSafely<K extends keyof PartnerEvents>(event: K, ...args: PartnerEvents[K]): void {
+    try {
+      (this as EventEmitter).emit(event, ...args);
+    } catch {
+      // a failing listener must not change the outcome of a send or receive
+    }
+  }
 
   /** Kept for snap7 API compatibility; does nothing. */
   create(_active = false): void {}
 
-  async destroy(): Promise<number> {
+  async destroy(): Promise<void> {
     return this.stop();
   }
 
-  async start(): Promise<number> {
+  async start(): Promise<void> {
     return this.startTo(this.localIp, this.remoteIp, this.localTsap, this.remoteTsap);
   }
 
@@ -190,7 +208,7 @@ export class Partner {
    * returns; a passive partner listens on LOCAL_IP and accepts one partner in the background (see
    * {@link waitConnected}).
    */
-  async startTo(localIp: string, remoteIp: string, localTsap: number, remoteTsap: number): Promise<number> {
+  async startTo(localIp: string, remoteIp: string, localTsap: number, remoteTsap: number): Promise<void> {
     this.localIp = localIp;
     this.remoteIp = remoteIp;
     this.localTsap = localTsap;
@@ -200,22 +218,21 @@ export class Partner {
       if (this.active) await this.connectToRemote();
       else await this.startListening();
       this.running = true;
-      return 0;
     } catch (e) {
       this.lastError = -1;
       throw new S7ConnectionError(`Partner start failed: ${(e as Error).message}`, undefined, { cause: e });
     }
   }
 
-  /** Wait until a passive partner has accepted its partner (or TIMEOUT seconds pass). */
-  async waitConnected(timeout = 10): Promise<boolean> {
+  /** Wait until a passive partner has accepted its partner (or TIMEOUT milliseconds pass). */
+  async waitConnected(timeout = 10_000): Promise<boolean> {
     if (this.connected) return true;
     if (this.accepted === undefined) return false;
-    await Promise.race([this.accepted.catch(() => undefined), sleep(timeout * 1000)]);
+    await Promise.race([this.accepted.catch(() => undefined), sleep(timeout)]);
     return this.connected;
   }
 
-  async stop(): Promise<number> {
+  async stop(): Promise<void> {
     this.stopping = true;
     const conn = this.connection;
     this.connection = undefined;
@@ -225,7 +242,6 @@ export class Partner {
     if (listener !== undefined) await new Promise<void>((r) => listener.close(() => r()));
     this.connected = false;
     this.running = false;
-    return 0;
   }
 
   private async connectToRemote(): Promise<void> {
@@ -278,9 +294,9 @@ export class Partner {
     socket.setNoDelay(true);
     socket.setKeepAlive(true);
     const reader = new SocketReader(socket);
-    const head = await reader.readExact(4, 10);
+    const head = await reader.readExact(4, 10_000);
     if (head[0] !== 3) throw new S7ConnectionError(`Invalid TPKT version: ${head[0]}`);
-    const payload = await reader.readExact(head.readUInt16BE(2) - 4, 10);
+    const payload = await reader.readExact(head.readUInt16BE(2) - 4, 10_000);
     if (payload.length < 7) throw new S7ConnectionError("COTP CR too short");
     if (payload[1] !== 0xe0) throw new S7ConnectionError(`Expected COTP CR (0xE0), got 0x${payload[1].toString(16)}`);
     const peerRef = u16(payload, 4);
@@ -351,13 +367,13 @@ export class Partner {
   }
 
   /** Send the data of {@link setSendData} with BSEND, waiting for each acknowledgement. */
-  async bSend(): Promise<number> {
+  async bSend(): Promise<void> {
     const data = this.sendData[0];
-    if (data === undefined) return -1;
+    if (data === undefined) throw new RangeError("Send data not set");
     return this.serialized(() => this.doBSend(data));
   }
 
-  private async doBSend(data: Buffer): Promise<number> {
+  private async doBSend(data: Buffer): Promise<void> {
     const conn = this.connection;
     if (!this.connected || conn === undefined) {
       this.sendErrors++;
@@ -398,11 +414,10 @@ export class Partner {
     }
     this.bytesSent += data.length;
     this.lastSendTime = Date.now() - started;
-    return 0;
   }
 
   /** Send the first ITEM_COUNT blocks of {@link setUSendData} in one USEND frame (no acknowledgement). */
-  async uSend(itemCount = 1): Promise<number> {
+  async uSend(itemCount = 1): Promise<void> {
     if (itemCount < 1 || itemCount > 4) {
       this.sendErrors++;
       throw new RangeError("incorrect number of data blocks");
@@ -434,7 +449,6 @@ export class Partner {
       }
       this.bytesSent += blocks.reduce((n, x) => n + x.length, 0);
       this.lastSendTime = Date.now() - started;
-      return 0;
     });
   }
 
@@ -491,35 +505,35 @@ export class Partner {
   }
 
   /**
-   * Receive one BSEND block or USEND frame, waiting at most TIMEOUT seconds (default: the connection's
-   * timeout) for it to start. 0 on success, 1 when nothing arrived (receive again later), -1 on error. A
-   * frame or block that stops halfway is an error and closes the connection.
+   * Receive one BSEND block or USEND frame, waiting at most TIMEOUT milliseconds (default: the
+   * connection's timeout) for it to start. True when it arrived ({@link getRecvData}), false when nothing did: receive
+   * again later. A frame or block that stops halfway is an error and closes the connection.
    */
-  async bRecv(timeout?: number): Promise<number> {
+  async bRecv(timeout?: number): Promise<boolean> {
     return this.serialized(async () => {
       const conn = this.connection;
       if (!this.connected || conn === undefined) {
         this.recvErrors++;
         this.recvData[0] = undefined;
-        return -1;
+        throw new S7ConnectionError("Not connected");
       }
       const started = Date.now();
       try {
         if (!(await conn.dataAvailable(timeout ?? conn.timeout)) && conn.checkConnection()) {
           this.recvData[0] = undefined;
-          return 1;
+          return false;
         }
         const r = await this.recvLoop(conn);
         this.lastRecvTime = Date.now() - started;
         this.keep(r);
-        if (r.items[0] !== undefined) this.recvCallback?.(r.items[0]);
-        return 0;
+        if (r.items[0] !== undefined) this.emitSafely("receive", r.items[0]);
+        return true;
       } catch (e) {
         this.recvData[0] = undefined;
         this.recvErrors++;
         this.lastError = -1;
         if (!conn.checkConnection()) await this.dropConnection(conn);
-        return -1;
+        throw e;
       }
     });
   }
@@ -534,11 +548,14 @@ export class Partner {
     }
     this.asyncSendResult = 1;
     const run = this.serialized(() => this.doBSend(data))
-      .catch(() => -1)
+      .then(
+        () => 0,
+        () => -1,
+      )
       .then((result) => {
         this.asyncSendResult = result;
         this.asyncSend = undefined;
-        this.sendCallback?.(result);
+        this.emitSafely("sent", result);
         return result;
       });
     this.asyncSend = run;
@@ -596,7 +613,7 @@ export class Partner {
       }
       this.keep(outcome);
       this.asyncRecvQueue.push(outcome);
-      if (outcome.items[0] !== undefined) this.recvCallback?.(outcome.items[0]);
+      if (outcome.items[0] !== undefined) this.emitSafely("receive", outcome.items[0]);
       return 0;
     }
     return -1;
@@ -664,20 +681,9 @@ export class Partner {
     return v;
   }
 
-  setParam(param: Parameter, value: number): number {
+  setParam(param: Parameter, value: number): void {
     if (param === Parameter.RemotePort) throw new Error(`Cannot set parameter ${param}`);
     if (param === Parameter.LocalPort) this.localPort = value;
-    return 0;
-  }
-
-  setRecvCallback(callback?: (data: Buffer) => void): number {
-    this.recvCallback = callback;
-    return 0;
-  }
-
-  setSendCallback(callback?: (result: number) => void): number {
-    this.sendCallback = callback;
-    return 0;
   }
 
   /** The block BSEND sends (also USEND's first block). */

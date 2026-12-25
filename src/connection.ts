@@ -70,9 +70,9 @@ export class SocketReader {
     return out;
   }
 
-  /** Read exactly N bytes within TIMEOUT seconds. */
+  /** Read exactly N bytes within TIMEOUT milliseconds. */
   async readExact(n: number, timeout: number): Promise<Buffer> {
-    const deadline = Date.now() + timeout * 1000;
+    const deadline = Date.now() + timeout;
     while (this.buffered < n) {
       if (this.error !== undefined) {
         throw new S7ConnectionError(`Receive failed: ${this.error.message}`, undefined, { cause: this.error });
@@ -94,7 +94,7 @@ export class SocketReader {
     return this.take(n);
   }
 
-  /** Wait until some data is buffered (true) or TIMEOUT seconds pass (false). */
+  /** Wait until some data is buffered (true) or TIMEOUT milliseconds pass (false). */
   async waitData(timeout: number): Promise<boolean> {
     if (this.buffered > 0) return true;
     if (this.ended || this.error !== undefined) return false;
@@ -102,7 +102,7 @@ export class SocketReader {
       const timer = setTimeout(() => {
         this.waiter = undefined;
         resolve();
-      }, timeout * 1000);
+      }, timeout);
       this.waiter = () => {
         clearTimeout(timer);
         resolve();
@@ -130,13 +130,14 @@ export class ISOTCPConnection {
   connected = false;
   /** The TPDU size the peer confirmed (python-snap7's `pdu_size`). */
   pduSize = 240;
-  /** Receive timeout in seconds. */
-  timeout = 5.0;
+  /** Receive timeout in milliseconds. */
+  timeout = 5000;
   readonly srcRef = 1;
   dstRef = 0;
   private socket: Socket | undefined;
   private reader: SocketReader | undefined;
   private routing: RoutingTarget | undefined;
+  private stopOpening: (() => void) | undefined;
 
   constructor(
     readonly host: string,
@@ -161,8 +162,8 @@ export class ISOTCPConnection {
     };
   }
 
-  /** Open TCP and the ISO connection. */
-  async connect(timeout = 5.0): Promise<void> {
+  /** Open TCP and the ISO connection, waiting at most TIMEOUT milliseconds for each step. */
+  async connect(timeout = 5000): Promise<void> {
     this.timeout = timeout;
     try {
       const socket = await new Promise<Socket>((resolve, reject) => {
@@ -176,7 +177,12 @@ export class ISOTCPConnection {
         const timer = setTimeout(() => {
           s.destroy();
           reject(new S7TimeoutError(`Connection timeout to ${this.host}:${this.port}`));
-        }, timeout * 1000);
+        }, timeout);
+        this.stopOpening = () => {
+          clearTimeout(timer);
+          s.destroy();
+          reject(new S7ConnectionError("The connection was closed while it was opened"));
+        };
         s.once("connect", () => {
           clearTimeout(timer);
           resolve(s);
@@ -186,6 +192,7 @@ export class ISOTCPConnection {
           reject(e);
         });
       });
+      this.stopOpening = undefined;
       this.socket = socket;
       this.reader = new SocketReader(socket);
       await this.isoConnect();
@@ -208,7 +215,7 @@ export class ISOTCPConnection {
       routing: this.routing,
     });
     await this.write(buildTpkt(cr));
-    const deadline = performance.now() + this.timeout * 1000;
+    const deadline = performance.now() + this.timeout;
     const head = await this.readExact(4, deadline);
     if (head[0] !== 3) throw new S7ConnectionError(`Invalid TPKT version in response: ${head[0]}`);
     const length = head.readUInt16BE(2);
@@ -225,8 +232,8 @@ export class ISOTCPConnection {
       const timer = setTimeout(() => {
         socket.destroy();
         this.connected = false;
-        reject(new S7TimeoutError(`The PLC accepted no data for ${this.timeout}s`));
-      }, this.timeout * 1000);
+        reject(new S7TimeoutError(`The PLC accepted no data for ${this.timeout} ms`));
+      }, this.timeout);
       socket.write(data, (e) => {
         clearTimeout(timer);
         if (e) reject(new S7ConnectionError(`Send failed: ${e.message}`, undefined, { cause: e }));
@@ -245,7 +252,7 @@ export class ISOTCPConnection {
   private async readExact(n: number, deadline: number): Promise<Buffer> {
     if (this.reader === undefined) throw new S7ConnectionError("Stream not initialized");
     try {
-      return await this.reader.readExact(n, (deadline - performance.now()) / 1000);
+      return await this.reader.readExact(n, deadline - performance.now());
     } catch (e) {
       this.fail();
       throw e;
@@ -282,7 +289,7 @@ export class ISOTCPConnection {
   /** Receive one S7 PDU, reassembled when the peer split it over several COTP data frames, within the timeout. */
   async receiveData(): Promise<Buffer> {
     if (!this.connected) throw new S7ConnectionError("Not connected");
-    const deadline = performance.now() + this.timeout * 1000;
+    const deadline = performance.now() + this.timeout;
     const parts: Buffer[] = [];
     let size = 0;
     for (;;) {
@@ -317,7 +324,7 @@ export class ISOTCPConnection {
     }
   }
 
-  /** Whether a reply is waiting, within TIMEOUT seconds. */
+  /** Whether a reply is waiting, within TIMEOUT milliseconds. */
   async dataAvailable(timeout: number): Promise<boolean> {
     return this.reader !== undefined && (await this.reader.waitData(timeout));
   }
@@ -325,6 +332,12 @@ export class ISOTCPConnection {
   /** Whether the TCP connection is still open. */
   checkConnection(): boolean {
     return this.connected && this.reader !== undefined && !this.reader.closed;
+  }
+
+  /** Drop the connection at once, also while it is being opened: whatever waits for it fails. */
+  destroy(): void {
+    this.stopOpening?.();
+    this.fail();
   }
 
   /** Close the connection: half-close, wait briefly for the peer, then destroy. */
@@ -337,7 +350,7 @@ export class ISOTCPConnection {
     if (socket === undefined) return;
     if (wasConnected && !socket.destroyed) {
       await new Promise<void>((resolve) => {
-        const timer = setTimeout(resolve, Math.min(this.timeout, 1.0) * 1000);
+        const timer = setTimeout(resolve, Math.min(this.timeout, 1000));
         socket.once("close", () => {
           clearTimeout(timer);
           resolve();

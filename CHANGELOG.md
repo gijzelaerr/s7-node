@@ -2,11 +2,41 @@
 
 ## Unreleased
 
+Breaking changes, made before the first npm release so that the API can stay as it is afterwards:
+
+- Breaking: operations that only succeed or fail resolve to nothing instead of 0. `readMultiVars` returns the buffers
+  instead of `[0, buffers]`, and `fullUpload` the block instead of `[block, length]`.
+- Breaking: `ebWrite`, `mbWrite`, `tmWrite` and `ctWrite` no longer take a `size`: the data has one.
+- Breaking: every time is in milliseconds: `retryDelay`, `maxDelay`, `heartbeatInterval`, `connectTimeout`, the
+  timeouts of `connectRouted`, `Partner`, `PPITransport` and `discovery`, and the rate limiter's `clock` and `reserve`.
+- Breaking: fields are camelCase: `blkType` and `mc7Size` of `BlockInfo`, `dbCount` of `BlocksList`, `serialNumber` of
+  `S7CpuInfo`, `schSchal` of `S7Protection`, `eventId` of a diagnostic entry, and so on. `SrvEvent` has `time`,
+  `sender`, `code`, `retCode` and `param1` to `param4`, and `S7SZL` is `{ lengthDr, nDr, data }`.
+- Breaking: `getCpuState` returns `"run"`, `"stop"` or `"unknown"`. `Server.setCpuState` takes the same words and
+  replaces `setCpuStatus`; `Server.getStatus` returns `{ server, cpu, clients }`.
+- Breaking: `Client`, `Server` and `Partner` are `EventEmitter`s. The client's `disconnect`, `reconnect` and `operation`
+  events replace `onDisconnect`, `onReconnect` and `onOperation`; the server's `event` and `read` events replace
+  `setEventsCallback` and `setReadEventsCallback`; the partner's `receive` and `sent` events replace `setRecvCallback`
+  and `setSendCallback`.
+- Breaking: the word length of `readArea` and `writeArea` and the encoding of `readTag`, `writeTag` and `readTags` are
+  in an options object: `{ wordLen }` and `{ encoding }`.
+- Breaking: `Partner.bSend` rejects without send data, and `bRecv` resolves to whether data arrived and rejects on an
+  error. `Server.pickEvent` returns `undefined` when there is no event, and `unlockArea` whether the area was locked.
+- Breaking: `Client.getLastError`, which was always 0, and the unused types `S7DataItem` and `S7SZLList` are gone.
+- Connecting, area, tag and multi-variable reads and writes and `readSzl` take a `signal` that cancels them. A request
+  already sent is still answered, so a cancelled write may have been carried out; the connection stays usable.
+- New client options `connectTimeout` and `receiveTimeout`.
+- `compress` and `copyRamToRom` wait as long as their timeout says.
 - Reading is up to 3 times as fast on an S7-1200 or S7-1500, for reads that take several requests: long reads now also
   send several requests at once, up to the number the PLC grants (an S7-1215C and an S7-1512SP: 3) and at most
   `maxParallel` (8). Before, only multi-variable reads did, by a number guessed from the PDU length. The client asks
   for a PDU length of 960 instead of 480, which halves the requests of a long read or write on an S7-1500. Writes still
   go one at a time.
+- `errorCode` of an error holds the code of every refusal, also of a single item.
+- `discovery.identify` rejects with `S7TimeoutError` when the device does not answer.
+
+Fixes:
+
 - The client's timeout bounds a whole reply. Before, every byte or fragment that arrived restarted it, so a PLC that
   trickled its reply could hold a call for minutes.
 - A connection that fails closes its socket at once; before, it stayed open and kept the process alive.
@@ -22,7 +52,7 @@
   receives nothing keeps the connection, so it can be called again; a missing acknowledgement closes the connection.
 - Server: a failure to accept one client no longer ends the process.
 - `PPITransport.close` stops listening to the stream, so it can be opened again.
-- `onOperation` reports every operation when several run at once.
+- The `operation` event reports every operation when several run at once.
 - Errors carry the original error as `cause`; `ReadVarItem` and `WriteVarItem` are exported.
 
 ## 0.1.0 (2026-12-24)
