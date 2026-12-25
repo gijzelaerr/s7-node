@@ -15,6 +15,7 @@ import {
   PartnerStatus,
   PPITransport,
   S7ProtocolError,
+  S7TimeoutError,
   Server,
   SrvArea,
 } from "../src/index.js";
@@ -26,8 +27,8 @@ class Peer {
     this.reader = new SocketReader(socket);
   }
   async read(): Promise<Buffer> {
-    const head = await this.reader.readExact(4, 5);
-    return this.reader.readExact(head.readUInt16BE(2) - 4, 5);
+    const head = await this.reader.readExact(4, 5000);
+    return this.reader.readExact(head.readUInt16BE(2) - 4, 5000);
   }
   /** The next S7 PDU. */
   async request(): Promise<Buffer> {
@@ -69,7 +70,7 @@ async function withPlc(
   listener.listen(0, "127.0.0.1");
   await once(listener, "listening");
   const port = (listener.address() as net.AddressInfo).port;
-  const client = new Client({ retryDelay: 0.01, ...options });
+  const client = new Client({ retryDelay: 10, ...options });
   client.setParam(Parameter.RecvTimeout, 1000);
   try {
     await client.connect("127.0.0.1", 0, 1, port);
@@ -96,7 +97,8 @@ async function withServer(body: (server: Server) => Promise<void>): Promise<void
 test("requests made at the same time each get their own reply", async () => {
   await withServer(async (server) => {
     const operations: string[] = [];
-    const client = new Client({ heartbeatInterval: 0.001, onOperation: (name) => operations.push(name) });
+    const client = new Client({ heartbeatInterval: 1 });
+    client.on("operation", (name) => operations.push(name));
     client.setParam(Parameter.RecvTimeout, 1000);
     await client.connect("127.0.0.1", 0, 1, server.port);
     const values = await Promise.all(Array.from({ length: 200 }, (_, i) => client.dbRead(1, i, 1)));
@@ -141,6 +143,7 @@ test("requests that lose the connection together reconnect once", async () => {
       },
     ],
     async (client) => {
+      client.on("reconnect", () => reconnects++);
       const values = await Promise.all([client.dbRead(1, 5, 1), client.dbRead(1, 6, 1), client.dbRead(1, 7, 1)]);
       assert.deepEqual(
         values.map((v) => v[0]),
@@ -148,7 +151,7 @@ test("requests that lose the connection together reconnect once", async () => {
       );
       assert.equal(reconnects, 1);
     },
-    { autoReconnect: true, onReconnect: () => reconnects++ },
+    { autoReconnect: true },
   );
 });
 
@@ -163,6 +166,7 @@ test("disconnect ends a request without reconnecting", async () => {
       (peer) => peer.handshake(),
     ],
     async (client) => {
+      client.on("reconnect", () => reconnects++);
       const read = assert.rejects(client.dbRead(1, 0, 1));
       await new Promise((r) => setTimeout(r, 50));
       await client.disconnect();
@@ -170,7 +174,7 @@ test("disconnect ends a request without reconnecting", async () => {
       assert.equal(client.getConnected(), false);
       assert.equal(reconnects, 0);
     },
-    { autoReconnect: true, onReconnect: () => reconnects++ },
+    { autoReconnect: true },
   );
 });
 
@@ -200,7 +204,7 @@ test("an error reply in a parallel read leaves no replies behind", async () => {
     async (client) => {
       const items = [1, 2, 3, 4].map((dbNumber) => ({ area: Area.DB, dbNumber, start: 0, size: 100 }));
       await assert.rejects(client.readMultiVars(items), (e) => e instanceof S7ProtocolError && e.errorCode === 0x8104);
-      assert.equal(await client.connection?.dataAvailable(0.1), false);
+      assert.equal(await client.connection?.dataAvailable(100), false);
       assert.deepEqual([...(await client.dbRead(1, 0, 1))], [9]);
     },
   );
@@ -227,7 +231,7 @@ async function withPartners(body: (passive: Partner, active: Partner) => Promise
   active.port = passive.port;
   try {
     await active.startTo("", "127.0.0.1", 0x0100, 0x0102);
-    assert.equal(await passive.waitConnected(2), true);
+    assert.equal(await passive.waitConnected(2000), true);
     await body(passive, active);
   } finally {
     await active.stop();
@@ -237,11 +241,11 @@ async function withPartners(body: (passive: Partner, active: Partner) => Promise
 
 test("a partner can receive after an earlier receive found nothing", async () => {
   await withPartners(async (passive, active) => {
-    assert.equal(await passive.bRecv(0.05), 1);
+    assert.equal(await passive.bRecv(50), false);
     assert.equal(passive.getStatus(), PartnerStatus.CONNECTED);
     active.setSendData(Buffer.from("hello"));
-    const [received] = await Promise.all([passive.bRecv(2), active.bSend()]);
-    assert.equal(received, 0);
+    const [received] = await Promise.all([passive.bRecv(2000), active.bSend()]);
+    assert.equal(received, true);
     assert.equal(passive.getRecvData()?.toString(), "hello");
   });
 });
@@ -262,6 +266,179 @@ test("a closed PPI transport stops listening to its stream", () => {
   transport.open();
   transport.close();
   assert.equal(stream.listenerCount("data"), before);
+});
+
+test("an aborted request rejects at once and its late reply is not taken for another", async () => {
+  await withPlc(
+    [
+      async (peer) => {
+        await peer.handshake();
+        const first = await peer.request();
+        await new Promise((r) => setTimeout(r, 100));
+        peer.send(readReply(first, 1));
+        peer.send(readReply(await peer.request(), 2));
+      },
+    ],
+    async (client) => {
+      const abort = new AbortController();
+      const reason = new Error("no longer needed");
+      const started = Date.now();
+      const first = client.dbRead(1, 0, 1, { signal: abort.signal });
+      const waiting = client.dbRead(1, 1, 1, { signal: abort.signal });
+      const second = client.dbRead(1, 2, 1);
+      setTimeout(() => abort.abort(reason), 20);
+      await assert.rejects(first, reason);
+      await assert.rejects(waiting, reason);
+      assert.ok(Date.now() - started < 90);
+      // the PLC answers one more request, so the waiting one was never sent
+      assert.deepEqual([...(await second)], [2]);
+      await assert.rejects(client.readMultiVars([], { signal: abort.signal }), reason);
+      assert.equal(client.getConnected(), true);
+    },
+  );
+});
+
+test("an aborted request that reconnected does not stop the heartbeat", async () => {
+  let probes = 0;
+  await withPlc(
+    [
+      async (peer) => {
+        await peer.handshake();
+        await peer.request();
+        peer.socket.destroy();
+      },
+      async (peer) => {
+        await peer.handshake();
+        for (;;) {
+          const request = await peer.request().catch(() => undefined);
+          if (request === undefined) return;
+          if (request[1] === 7) probes++;
+          else peer.send(readReply(request, 5));
+          if (request[1] === 7) peer.send(Buffer.from([0x32, 3, 0, 0, request[4], request[5], 0, 0, 0, 0, 0x81, 4]));
+        }
+      },
+    ],
+    async (client) => {
+      const abort = new AbortController();
+      let lost = 0;
+      client.on("disconnect", () => lost++);
+      assert.deepEqual([...(await client.dbRead(1, 0, 1, { signal: abort.signal }))], [5]);
+      abort.abort();
+      await new Promise((r) => setTimeout(r, 150));
+      assert.ok(probes > 0);
+      assert.equal(client.isAlive, true);
+      assert.equal(lost, 1);
+    },
+    { autoReconnect: true, heartbeatInterval: 40 },
+  );
+});
+
+test("connecting can be aborted", async () => {
+  const listener = net.createServer(() => undefined);
+  listener.listen(0, "127.0.0.1");
+  await once(listener, "listening");
+  const port = (listener.address() as net.AddressInfo).port;
+  const closed = once(listener, "connection").then(([socket]: net.Socket[]) => once(socket.resume(), "close"));
+  try {
+    const client = new Client();
+    const started = Date.now();
+    await assert.rejects(client.connect("127.0.0.1", 0, 1, port, { signal: AbortSignal.timeout(50) }), {
+      name: "TimeoutError",
+    });
+    assert.ok(Date.now() - started < 1000);
+    assert.equal(client.getConnected(), false);
+    await closed;
+  } finally {
+    listener.close();
+  }
+});
+
+test("a listener that throws does not change the operation", async () => {
+  await withServer(async (server) => {
+    server.on("event", () => {
+      throw new Error("listener");
+    });
+    const client = new Client();
+    const seen: [string, boolean][] = [];
+    client.on("operation", (name, duration, failed) => {
+      assert.ok(duration >= 0 && duration < 5000);
+      seen.push([name, failed]);
+      throw new Error("listener");
+    });
+    await client.connect("127.0.0.1", 0, 1, server.port);
+    assert.deepEqual([...(await client.dbRead(1, 3, 1))], [3]);
+    await assert.rejects(client.dbRead(9, 0, 1), S7ProtocolError);
+    assert.deepEqual(seen, [
+      ["read_area", false],
+      ["read_area", true],
+    ]);
+    await client.disconnect();
+  });
+});
+
+test("maxParallel is tuned on connect unless it was set", async () => {
+  await withServer(async (server) => {
+    const tuned = await new Client().connect("127.0.0.1", 0, 1, server.port);
+    assert.ok(tuned.maxParallel > 1);
+    await tuned.disconnect();
+    const client = new Client();
+    client.maxParallel = 1;
+    await client.connect("127.0.0.1", 0, 1, server.port);
+    assert.equal(client.maxParallel, 1);
+    assert.throws(() => (client.maxParallel = 0), RangeError);
+    await client.disconnect();
+  });
+});
+
+test("compress waits as long as it is told to, other requests as before", async () => {
+  await withPlc(
+    [
+      async (peer) => {
+        await peer.handshake();
+        const request = await peer.request();
+        await new Promise((r) => setTimeout(r, 200));
+        peer.send(Buffer.from([0x32, 3, 0, 0, request[4], request[5], 0, 1, 0, 0, 0, 0, 0x28]));
+        await peer.request();
+      },
+    ],
+    async (client) => {
+      client.setParam(Parameter.RecvTimeout, 50);
+      await assert.rejects(client.compress(0), RangeError);
+      assert.equal(await client.compress(2000), undefined);
+      const started = Date.now();
+      await assert.rejects(client.dbRead(1, 0, 1), S7TimeoutError);
+      assert.ok(Date.now() - started < 1000);
+    },
+  );
+});
+
+test("a refused item carries its return code", async () => {
+  await withServer(async (server) => {
+    const client = await new Client().connect("127.0.0.1", 0, 1, server.port);
+    const code = (expected: number) => (e: unknown) => e instanceof S7ProtocolError && e.errorCode === expected;
+    await assert.rejects(client.dbRead(9, 0, 1), code(0x0a));
+    await assert.rejects(client.dbWrite(9, 0, Buffer.from([1])), code(0x0a));
+    const items = [1, 9].map((dbNumber) => ({ area: Area.DB, dbNumber, start: 0, size: 1 }));
+    client.useOptimizer = false;
+    await assert.rejects(client.readMultiVars(items), code(0x0a));
+    server.setCpuState("unknown");
+    assert.equal(server.getStatus().cpu, "unknown");
+    server.setCpuState("stop");
+    assert.equal(await client.getCpuState(), "stop");
+    await client.disconnect();
+  });
+});
+
+test("partner events name what arrived and what was sent", async () => {
+  await withPartners(async (passive, active) => {
+    const received = once(passive, "receive");
+    const sent = once(active, "sent");
+    assert.equal(passive.asBRecv(), 0);
+    active.setSendData(Buffer.from("hello"));
+    assert.equal(active.asBSend(), 0);
+    assert.deepEqual(await received, [Buffer.from("hello")]);
+    assert.deepEqual(await sent, [0]);
+  });
 });
 
 test("a reply that trickles in times out and closes the socket", async () => {

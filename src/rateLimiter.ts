@@ -26,6 +26,7 @@ export class RequestRateLimiter {
       algorithm?: RateLimitAlgorithm;
       behavior?: RateLimitBehavior;
       burstCapacity?: number;
+      /** The current time in milliseconds, for tests. */
       clock?: () => number;
     } = {},
   ) {
@@ -43,8 +44,8 @@ export class RequestRateLimiter {
     this.algorithm = algorithm;
     this.behavior = behavior;
     this.burstCapacity = options.burstCapacity || Math.max(1, Math.ceil(this.rate));
-    this.clock = options.clock ?? (() => performance.now() / 1000);
-    const now = this.clock();
+    this.clock = options.clock ?? (() => performance.now());
+    const now = this.clock() / 1000;
     this.nextRequest = now;
     this.tokens = this.burstCapacity;
     this.lastRefill = now;
@@ -54,10 +55,14 @@ export class RequestRateLimiter {
     return this.rate > 0;
   }
 
-  /** Reserve the next slot: the seconds to wait for it. */
+  /** Reserve the next slot: the milliseconds to wait for it. */
   reserve(): number {
+    return this.reserveSeconds() * 1000;
+  }
+
+  private reserveSeconds(): number {
     if (!this.enabled) return 0;
-    const now = this.clock();
+    const now = this.clock() / 1000;
     if (this.algorithm === "fixed") {
       const delay = Math.max(0, this.nextRequest - now);
       if (delay > 0 && this.behavior !== "block") this.reject();
@@ -86,6 +91,6 @@ export class RequestRateLimiter {
   /** Wait for the next slot (or throw S7RateLimitError with behavior `raise`). */
   async acquire(): Promise<void> {
     const delay = this.reserve();
-    if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay * 1000));
+    if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay));
   }
 }

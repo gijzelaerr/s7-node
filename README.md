@@ -59,6 +59,16 @@ try {
 }
 ```
 
+Every time and timeout is in milliseconds, a refused request rejects with an `S7ProtocolError` whose `errorCode` is the
+PLC's code, and an `AbortSignal` cancels a request:
+
+```ts
+const client = new Client({ autoReconnect: true, connectTimeout: 2000 });
+client.on("reconnect", () => console.log("connected again"));
+await client.connect("192.168.1.10", 0, 1);
+const data = await client.dbRead(1, 0, 4, { signal: AbortSignal.timeout(500) });
+```
+
 A server emulator for tests:
 
 ```ts

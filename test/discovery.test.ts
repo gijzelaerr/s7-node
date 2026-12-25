@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type RawLink, decodeFrame, discover, encodeFrame, identify } from "../src/discovery.js";
+import { S7TimeoutError } from "../src/errors.js";
 
 const MASTER = Buffer.from("020000000001", "hex");
 const PLC = Buffer.from("001b1b112233", "hex");
@@ -46,7 +47,7 @@ function answering(): RawLink {
 }
 
 test("identify returns the answering device", async () => {
-  const d = await identify(answering(), "00:1b:1b:11:22:33", 1);
+  const d = await identify(answering(), "00:1b:1b:11:22:33", 1000);
   assert.deepEqual(d, {
     name: "plc1",
     ip: "192.168.0.10",
@@ -58,7 +59,12 @@ test("identify returns the answering device", async () => {
 });
 
 test("discover collects the answers to its own request", async () => {
-  const devices = await discover(answering(), 1);
+  const devices = await discover(answering(), 200);
   assert.equal(devices.length, 1);
   assert.equal(devices[0].name, "plc1");
+});
+
+test("identify rejects with a timeout error when no device answers", async () => {
+  const silent: RawLink = { mac: Buffer.alloc(6), send: async () => undefined, onFrame: () => () => undefined };
+  await assert.rejects(identify(silent, "00:1b:1b:11:22:33", 20), S7TimeoutError);
 });

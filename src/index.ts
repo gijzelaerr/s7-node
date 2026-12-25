@@ -5,15 +5,25 @@
 
 export * from "./errors.js";
 export * from "./types.js";
-export { Client, type ClientOptions, type ReadVarItem, type WriteVarItem, pgBlockInfo } from "./client.js";
+export type { RequestOptions } from "./abort.js";
+export {
+  Client,
+  type AreaOptions,
+  type ClientEvents,
+  type ClientOptions,
+  type ReadVarItem,
+  type TagOptions,
+  type WriteVarItem,
+  pgBlockInfo,
+} from "./client.js";
 export { ISOTCPConnection, type RoutingOptions } from "./connection.js";
 export { S7Protocol } from "./protocol.js";
 export { RequestRateLimiter } from "./rateLimiter.js";
-export { Server, type ServerOptions } from "./server/server.js";
+export { Server, type ServerEvents, type ServerOptions, type ServerStatus } from "./server/server.js";
 export * as server from "./server/server.js";
 export { Logo } from "./logo/logo.js";
 export * as logo from "./logo/address.js";
-export { Partner, PartnerStatus } from "./partner/partner.js";
+export { Partner, type PartnerEvents, PartnerStatus } from "./partner/partner.js";
 export * as partner from "./partner/frames.js";
 export { PPIClient, PPITransport, type PPIExchangeTransport, type PPITransportOptions } from "./ppi/client.js";
 export * as ppi from "./ppi/frames.js";

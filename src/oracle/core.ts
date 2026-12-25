@@ -183,8 +183,8 @@ export function answerCore(parts: string[]): Answer | undefined {
       protocol.checkUserdataResponse(parsed, g, s, { acceptNullAck: supportsNullAck(g, s) });
       const params = parsed.parameters ?? {};
       return accept(
-        String(params.sequence_number),
-        params.last_data_unit ? "1" : "0",
+        String(params.sequenceNumber),
+        params.lastDataUnit ? "1" : "0",
         toHex(parsed.data?.data ?? Buffer.alloc(0)),
       );
     }
@@ -219,21 +219,21 @@ export function answerCore(parts: string[]): Answer | undefined {
       const parsed = protocol.parseResponse(userdataResponse(3, sub, payload));
       if (kind === "blockcounts") {
         const c = protocol.parseListBlocksResponse(parsed);
-        return accept(...[c.OBCount, c.FBCount, c.FCCount, c.SFBCount, c.SFCCount, c.DBCount, c.SDBCount].map(String));
+        return accept(...[c.obCount, c.fbCount, c.fcCount, c.sfbCount, c.sfcCount, c.dbCount, c.sdbCount].map(String));
       }
       if (kind === "blocklist") return accept(...protocol.parseListBlocksOfTypeResponse(parsed).map(String));
       const i = protocol.parseGetBlockInfoResponse(parsed);
       return accept(
         ...[
-          i.BlkNumber,
-          i.MC7Size,
-          i.LoadSize,
-          i.LocalData,
-          i.SBBLength,
-          i.CheckSum,
-          i.Version,
-          i.BlkFlags,
-          i.BlkLang,
+          i.blkNumber,
+          i.mc7Size,
+          i.loadSize,
+          i.localData,
+          i.sbbLength,
+          i.checksum,
+          i.version,
+          i.blkFlags,
+          i.blkLang,
         ].map(String),
       );
     }

@@ -136,38 +136,38 @@ const CONTROL_PARAMS: Record<PlcControlOperation, Buffer> = {
 
 /** Parameters of a parsed response, as far as {@link S7Protocol.parseResponse} decodes them. */
 export interface ResponseParameters {
-  function_code?: number;
-  item_count?: number;
-  max_amq_caller?: number;
-  max_amq_callee?: number;
-  pdu_length?: number;
+  functionCode?: number;
+  itemCount?: number;
+  maxAmqCaller?: number;
+  maxAmqCallee?: number;
+  pduLength?: number;
   group?: number;
   subfunction?: number;
-  sequence_number?: number;
-  data_unit_reference?: number;
-  last_data_unit?: number;
-  error_code?: number;
+  sequenceNumber?: number;
+  dataUnitReference?: number;
+  lastDataUnit?: number;
+  errorCode?: number;
 }
 
 /** The data section of a parsed response. */
 export interface ResponseData {
-  return_code?: number;
-  transport_size?: number;
-  data_length?: number;
+  returnCode?: number;
+  transportSize?: number;
+  dataLength?: number;
   data?: Buffer;
-  raw_data?: Buffer;
+  rawData?: Buffer;
 }
 
 /** A parsed ACK, ACK_DATA or USER_DATA response PDU. */
 export interface S7Response {
   sequence: number;
-  param_length: number;
-  data_length: number;
+  paramLength: number;
+  dataLength: number;
   parameters: ResponseParameters | null;
   data: ResponseData | null;
-  error_code: number;
-  raw_parameters?: Buffer;
-  raw_data?: Buffer;
+  errorCode: number;
+  rawParameters?: Buffer;
+  rawData?: Buffer;
 }
 
 function header(pduType: number, sequence: number, paramLength: number, dataLength: number): Buffer {
@@ -288,7 +288,7 @@ export class S7Protocol {
 
   /** The data of each item of a multi-item read response; throws when an item failed. */
   extractMultiReadData(response: S7Response, blockCount: number): Buffer[] {
-    const raw = response.raw_data ?? Buffer.alloc(0);
+    const raw = response.rawData ?? Buffer.alloc(0);
     if (raw.length === 0) throw new S7ProtocolError("No raw data in multi-read response");
     S7Protocol.validateAreaResponse(response, S7Function.READ_AREA, blockCount);
     const results: Buffer[] = [];
@@ -302,6 +302,7 @@ export class S7Protocol {
       if (returnCode !== 0xff) {
         throw new S7ProtocolError(
           `Multi-read item ${i} failed: ${getReturnCodeDescription(returnCode)} (0x${returnCode.toString(16).padStart(2, "0")})`,
+          returnCode,
         );
       }
       const byteLength = transportSize === 0x04 ? Math.floor(bitLength / 8) : bitLength;
@@ -349,8 +350,8 @@ export class S7Protocol {
   }
 
   checkControlResponse(response: S7Response): void {
-    if ((response.error_code ?? 0) !== 0)
-      throw new S7ProtocolError(`PLC control failed with error: ${response.error_code}`);
+    if ((response.errorCode ?? 0) !== 0)
+      throw new S7ProtocolError(`PLC control failed with error: ${response.errorCode}`, response.errorCode);
   }
 
   buildCompressRequest(): Buffer {
@@ -376,19 +377,19 @@ export class S7Protocol {
   }
 
   buildUploadRequest(uploadId: number): Buffer {
-    assertByte(uploadId, "upload_id must fit in one byte");
+    assertByte(uploadId, "uploadId must fit in one byte");
     const params = Buffer.concat([Buffer.from([S7Function.UPLOAD]), Buffer.alloc(6), Buffer.from([uploadId])]);
     return Buffer.concat([header(S7PDUType.REQUEST, this.nextSequence(), params.length, 0), params]);
   }
 
   buildEndUploadRequest(uploadId: number): Buffer {
-    assertByte(uploadId, "upload_id must fit in one byte");
+    assertByte(uploadId, "uploadId must fit in one byte");
     const params = Buffer.concat([Buffer.from([S7Function.END_UPLOAD]), Buffer.alloc(6), Buffer.from([uploadId])]);
     return Buffer.concat([header(S7PDUType.REQUEST, this.nextSequence(), params.length, 0), params]);
   }
 
-  parseStartUploadResponse(response: S7Response): { upload_id: number; block_length: number } {
-    const raw = response.raw_parameters ?? Buffer.alloc(0);
+  parseStartUploadResponse(response: S7Response): { uploadId: number; blockLength: number } {
+    const raw = response.rawParameters ?? Buffer.alloc(0);
     if (raw.length !== 16 || raw[0] !== S7Function.START_UPLOAD)
       throw new S7ProtocolError("Invalid start-upload response parameters");
     const text = raw.subarray(11, 16).toString("latin1");
@@ -396,7 +397,7 @@ export class S7Protocol {
     if (blockLength === undefined || raw.subarray(11, 16).some((b) => b > 0x7f)) {
       throw new S7ProtocolError("Invalid start-upload block length");
     }
-    return { upload_id: raw[7], block_length: blockLength };
+    return { uploadId: raw[7], blockLength: blockLength };
   }
 
   /** Validate and decode one upload response fragment: the payload and whether it was the last. */
@@ -404,11 +405,11 @@ export class S7Protocol {
     response: S7Response,
     options: { firstFragment?: boolean; includeBlockHeader?: boolean } = {},
   ): [Buffer, boolean] {
-    const raw = response.raw_parameters ?? Buffer.alloc(0);
+    const raw = response.rawParameters ?? Buffer.alloc(0);
     if (raw.length !== 2 || raw[0] !== S7Function.UPLOAD || (raw[1] !== 0 && raw[1] !== 1)) {
       throw new S7ProtocolError("Invalid upload response parameters");
     }
-    const data = response.raw_data ?? Buffer.alloc(0);
+    const data = response.rawData ?? Buffer.alloc(0);
     if (data.length < 4) throw new S7ProtocolError("Upload response data is truncated");
     const declared = data.readUInt16BE(0);
     const marker = data.readUInt16BE(2);
@@ -427,10 +428,10 @@ export class S7Protocol {
   }
 
   checkEndUploadResponse(response: S7Response): void {
-    const raw = response.raw_parameters ?? Buffer.alloc(0);
+    const raw = response.rawParameters ?? Buffer.alloc(0);
     if (!(raw.length === 1 && raw[0] === S7Function.END_UPLOAD))
       throw new S7ProtocolError("Invalid end-upload response");
-    if ((response.raw_data ?? Buffer.alloc(0)).length)
+    if ((response.rawData ?? Buffer.alloc(0)).length)
       throw new S7ProtocolError("End-upload response must not contain data");
   }
 
@@ -560,25 +561,25 @@ export class S7Protocol {
 
   parseListBlocksResponse(response: S7Response): BlocksList {
     const result: BlocksList = {
-      OBCount: 0,
-      FBCount: 0,
-      FCCount: 0,
-      SFBCount: 0,
-      SFCCount: 0,
-      DBCount: 0,
-      SDBCount: 0,
+      obCount: 0,
+      fbCount: 0,
+      fcCount: 0,
+      sfbCount: 0,
+      sfcCount: 0,
+      dbCount: 0,
+      sdbCount: 0,
     };
     const raw = response.data?.data ?? Buffer.alloc(0);
     if (raw.length !== 28)
       throw new S7ProtocolError("Block-count response must contain exactly seven entries (28 bytes)");
     const names: Record<number, keyof BlocksList> = {
-      0x38: "OBCount",
-      0x41: "DBCount",
-      0x42: "SDBCount",
-      0x43: "FCCount",
-      0x44: "SFCCount",
-      0x45: "FBCount",
-      0x46: "SFBCount",
+      0x38: "obCount",
+      0x41: "dbCount",
+      0x42: "sdbCount",
+      0x43: "fcCount",
+      0x44: "sfcCount",
+      0x45: "fbCount",
+      0x46: "sfbCount",
     };
     const seen = new Set<number>();
     for (let offset = 0; offset < 28; offset += 4) {
@@ -614,22 +615,22 @@ export class S7Protocol {
     const raw = response.data?.data ?? Buffer.alloc(0);
     if (raw.length !== 78) throw new S7ProtocolError("Block-info response must contain exactly 78 bytes");
     return {
-      BlkType: raw[1],
-      SubBlkType: raw[11],
-      BlkFlags: raw[9],
-      BlkLang: raw[10],
-      BlkNumber: raw.readUInt16BE(12),
-      LoadSize: raw.readUInt32BE(14),
-      SBBLength: raw.readUInt16BE(34),
-      LocalData: raw.readUInt16BE(38),
-      MC7Size: raw.readUInt16BE(40),
-      Version: raw[66],
-      CheckSum: raw.readUInt16BE(68),
-      CodeDate: Buffer.from(raw.subarray(22, 28)),
-      IntfDate: Buffer.from(raw.subarray(28, 34)),
-      Author: Buffer.from(raw.subarray(42, 50)),
-      Family: Buffer.from(raw.subarray(50, 58)),
-      Header: Buffer.from(raw.subarray(58, 66)),
+      blkType: raw[1],
+      subBlkType: raw[11],
+      blkFlags: raw[9],
+      blkLang: raw[10],
+      blkNumber: raw.readUInt16BE(12),
+      loadSize: raw.readUInt32BE(14),
+      sbbLength: raw.readUInt16BE(34),
+      localData: raw.readUInt16BE(38),
+      mc7Size: raw.readUInt16BE(40),
+      version: raw[66],
+      checksum: raw.readUInt16BE(68),
+      codeDate: Buffer.from(raw.subarray(22, 28)),
+      intfDate: Buffer.from(raw.subarray(28, 34)),
+      author: Buffer.from(raw.subarray(42, 50)),
+      family: Buffer.from(raw.subarray(50, 58)),
+      header: Buffer.from(raw.subarray(58, 66)),
     };
   }
 
@@ -764,13 +765,14 @@ export class S7Protocol {
   ): void {
     const params = response.parameters;
     if (params === null || params === undefined) throw new S7ProtocolError("Missing USERDATA response parameters");
-    const paramError = params.error_code ?? 0;
+    const paramError = params.errorCode ?? 0;
     if (paramError !== 0) {
       throw new S7ProtocolError(
         `USERDATA request failed: ${getProtocolErrorMessage(paramError)} (0x${paramError.toString(16).padStart(4, "0")})`,
+        paramError,
       );
     }
-    const ldu = params.last_data_unit ?? 0;
+    const ldu = params.lastDataUnit ?? 0;
     if (ldu !== 0 && ldu !== 1)
       throw new S7ProtocolError(`Invalid USERDATA last data unit value 0x${ldu.toString(16).padStart(2, "0")}`);
     if (expectedGroup !== undefined && params.group !== expectedGroup)
@@ -783,20 +785,21 @@ export class S7Protocol {
     }
     const data = response.data;
     if (data === null || data === undefined) throw new S7ProtocolError("Missing USERDATA response data");
-    const returnCode = data.return_code ?? 0xff;
+    const returnCode = data.returnCode ?? 0xff;
     const nullAck =
       options.acceptNullAck === true &&
       returnCode === 0x0a &&
-      (data.transport_size ?? 0) === 0 &&
-      (data.data_length ?? 0) === 0;
+      (data.transportSize ?? 0) === 0 &&
+      (data.dataLength ?? 0) === 0;
     if (returnCode !== 0xff && !nullAck) {
       throw new S7ProtocolError(
         `USERDATA request failed: ${getReturnCodeDescription(returnCode)} (0x${returnCode.toString(16).padStart(2, "0")})`,
+        returnCode,
       );
     }
-    if (returnCode === 0xff && data.transport_size !== 0x09) {
+    if (returnCode === 0xff && data.transportSize !== 0x09) {
       throw new S7ProtocolError(
-        `Invalid USERDATA response transport size 0x${(data.transport_size ?? 0).toString(16).padStart(2, "0")} (expected 0x09)`,
+        `Invalid USERDATA response transport size 0x${(data.transportSize ?? 0).toString(16).padStart(2, "0")} (expected 0x09)`,
       );
     }
   }
@@ -804,7 +807,7 @@ export class S7Protocol {
   /** Require a follow-up fragment to keep the first fragment's data-unit reference. */
   static checkDataUnitReference(params: ResponseParameters | null, first: number | undefined): void {
     if (first === undefined || params === null) return;
-    if (params.data_unit_reference !== first)
+    if (params.dataUnitReference !== first)
       throw new S7ProtocolError("USERDATA fragment changes the data-unit reference of the conversation");
   }
 
@@ -841,32 +844,32 @@ export class S7Protocol {
     }
     const response: S7Response = {
       sequence,
-      param_length: paramLen,
-      data_length: dataLen,
+      paramLength: paramLen,
+      dataLength: dataLen,
       parameters: null,
       data: null,
-      error_code: combined,
+      errorCode: combined,
     };
     if (paramLen > 0) {
       if (offset + paramLen > buf.length) throw new S7ProtocolError("Parameter section extends beyond PDU");
       const params = Buffer.from(buf.subarray(offset, offset + paramLen));
-      response.raw_parameters = params;
+      response.rawParameters = params;
       response.parameters = parseParameters(params);
       offset += paramLen;
     }
     if (dataLen > 0) {
       if (offset + dataLen > buf.length) throw new S7ProtocolError("Data section extends beyond PDU");
       const section = Buffer.from(buf.subarray(offset, offset + dataLen));
-      const functionCode = response.parameters?.function_code;
+      const functionCode = response.parameters?.functionCode;
       if (functionCode === S7Function.WRITE_AREA) {
-        response.data = { return_code: section[0] };
+        response.data = { returnCode: section[0] };
       } else if (functionCode === S7Function.UPLOAD) {
         response.data = { data: section };
       } else {
-        const validate = functionCode !== S7Function.READ_AREA || response.parameters?.item_count === 1;
+        const validate = functionCode !== S7Function.READ_AREA || response.parameters?.itemCount === 1;
         response.data = parseDataSection(section, validate);
       }
-      response.raw_data = section;
+      response.rawData = section;
       offset += dataLen;
     }
     if (offset !== buf.length) throw new S7ProtocolError("S7 response contains trailing bytes");
@@ -879,10 +882,11 @@ export class S7Protocol {
   extractReadData(response: S7Response, wordLen: S7WordLen, count: number): Buffer {
     const data = response.data;
     if (!data || Object.keys(data).length === 0) throw new S7ProtocolError("No data in response");
-    const returnCode = data.return_code ?? 0;
+    const returnCode = data.returnCode ?? 0;
     if (returnCode !== 0xff) {
       throw new S7ProtocolError(
         `Read operation failed: ${getReturnCodeDescription(returnCode)} (0x${returnCode.toString(16).padStart(2, "0")})`,
+        returnCode,
       );
     }
     const raw = data.data ?? Buffer.alloc(0);
@@ -890,7 +894,7 @@ export class S7Protocol {
     const expected = getSizeBytes(wordLen, count);
     if (raw.length !== expected)
       throw new S7ProtocolError(`Read response size mismatch: expected ${expected} bytes, received ${raw.length}`);
-    const transportSize = data.transport_size;
+    const transportSize = data.transportSize;
     let expectedLength = wordLen === S7WordLen.BIT ? count : expected;
     if (transportSize === 0x04 || transportSize === 0x05) {
       expectedLength = expected * 8;
@@ -902,7 +906,7 @@ export class S7Protocol {
     )) {
       throw new S7ProtocolError("Invalid read response transport size");
     }
-    if (data.data_length !== expectedLength)
+    if (data.dataLength !== expectedLength)
       throw new S7ProtocolError("Read response declared length does not match requested size");
     return Buffer.from(raw);
   }
@@ -910,25 +914,27 @@ export class S7Protocol {
   /** Require the response to acknowledge the requested function and item count. */
   static validateAreaResponse(response: S7Response, func: S7Function, count: number): void {
     const params = response.parameters ?? {};
-    if (params.function_code !== func) throw new S7ProtocolError("Unexpected S7 response function");
-    if (params.item_count !== count) throw new S7ProtocolError("Unexpected S7 response item count");
+    if (params.functionCode !== func) throw new S7ProtocolError("Unexpected S7 response function");
+    if (params.itemCount !== count) throw new S7ProtocolError("Unexpected S7 response item count");
   }
 
   checkWriteResponse(response: S7Response): void {
-    const headerError = response.error_code ?? 0;
+    const headerError = response.errorCode ?? 0;
     if (headerError !== 0)
       throw new S7ProtocolError(
         `Write operation failed with S7 error code: 0x${headerError.toString(16).padStart(4, "0")}`,
+        headerError,
       );
     S7Protocol.validateAreaResponse(response, S7Function.WRITE_AREA, 1);
-    if ((response.raw_data ?? Buffer.alloc(0)).length !== 1)
+    if ((response.rawData ?? Buffer.alloc(0)).length !== 1)
       throw new S7ProtocolError("Write response must contain one item acknowledgement");
     const data = response.data;
     if (!data) throw new S7ProtocolError("Missing write acknowledgement");
-    const returnCode = data.return_code ?? 0;
+    const returnCode = data.returnCode ?? 0;
     if (returnCode !== 0xff) {
       throw new S7ProtocolError(
         `Write operation failed: ${getReturnCodeDescription(returnCode)} (0x${returnCode.toString(16).padStart(2, "0")})`,
+        returnCode,
       );
     }
   }
@@ -965,10 +971,10 @@ function parseParameters(params: Buffer): ResponseParameters {
     return {
       group: params[5] & 0x0f,
       subfunction: params[6],
-      sequence_number: params[7],
-      data_unit_reference: params[8],
-      last_data_unit: params[9],
-      error_code: params.readUInt16BE(10),
+      sequenceNumber: params[7],
+      dataUnitReference: params[8],
+      lastDataUnit: params[9],
+      errorCode: params.readUInt16BE(10),
     };
   }
   const functionCode = params[0];
@@ -979,23 +985,22 @@ function parseParameters(params: Buffer): ResponseParameters {
           ? "Read response parameters too short"
           : "Write response parameters too short",
       );
-    return { function_code: functionCode, item_count: params[1] };
+    return { functionCode: functionCode, itemCount: params[1] };
   }
   if (functionCode === S7Function.SETUP_COMMUNICATION) {
     if (params.length < 8) throw new S7ProtocolError("Setup communication response parameters too short");
     return {
-      function_code: functionCode,
-      max_amq_caller: params.readUInt16BE(2),
-      max_amq_callee: params.readUInt16BE(4),
-      pdu_length: params.readUInt16BE(6),
+      functionCode: functionCode,
+      maxAmqCaller: params.readUInt16BE(2),
+      maxAmqCallee: params.readUInt16BE(4),
+      pduLength: params.readUInt16BE(6),
     };
   }
-  return { function_code: functionCode };
+  return { functionCode: functionCode };
 }
 
 function parseDataSection(section: Buffer, validateLength: boolean): ResponseData {
-  if (section.length === 1)
-    return { return_code: section[0], transport_size: 0, data_length: 0, data: Buffer.alloc(0) };
+  if (section.length === 1) return { returnCode: section[0], transportSize: 0, dataLength: 0, data: Buffer.alloc(0) };
   if (section.length >= 4) {
     const returnCode = section[0];
     const transportSize = section[1];
@@ -1005,13 +1010,13 @@ function parseDataSection(section: Buffer, validateLength: boolean): ResponseDat
     if (validateLength && 4 + byteLength < section.length)
       throw new S7ProtocolError("Data item contains trailing bytes");
     return {
-      return_code: returnCode,
-      transport_size: transportSize,
-      data_length: dataLength,
+      returnCode: returnCode,
+      transportSize: transportSize,
+      dataLength: dataLength,
       data: Buffer.from(section.subarray(4, 4 + byteLength)),
     };
   }
-  return { raw_data: section };
+  return { rawData: section };
 }
 
 /** Decode the S7 clock payload: ten bytes (or eight in the legacy form) of BCD date and time. */

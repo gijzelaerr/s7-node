@@ -229,7 +229,7 @@ interface Target {
 async function connect(t: Target): Promise<Client> {
   const client = new Client();
   client.setParam(Parameter.RecvTimeout, t.timeoutMs);
-  client.connectTimeout = t.timeoutMs / 1000;
+  client.connectTimeout = t.timeoutMs;
   await client.connect(t.host, t.rack, t.slot, t.port);
   return client;
 }
@@ -310,7 +310,7 @@ async function command(client: Client, c: string[], t: Target): Promise<number> 
       return info(client, t);
     case "state": {
       const state = await client.getCpuState();
-      out(`CpuState.${state === "S7CpuStatusRun" ? "running" : state === "S7CpuStatusStop" ? "stopped" : "unknown"}`);
+      out(`CpuState.${state === "run" ? "running" : state === "stop" ? "stopped" : "unknown"}`);
       return 0;
     }
     case "clock":
@@ -319,7 +319,7 @@ async function command(client: Client, c: string[], t: Target): Promise<number> 
     case "blocks list": {
       const b = await client.listBlocks();
       out(
-        `OB ${b.OBCount} FB ${b.FBCount} FC ${b.FCCount} SFB ${b.SFBCount} SFC ${b.SFCCount} DB ${b.DBCount} SDB ${b.SDBCount}`,
+        `OB ${b.obCount} FB ${b.fbCount} FC ${b.fcCount} SFB ${b.sfbCount} SFC ${b.sfcCount} DB ${b.dbCount} SDB ${b.sdbCount}`,
       );
       return 0;
     }
@@ -338,22 +338,22 @@ async function command(client: Client, c: string[], t: Target): Promise<number> 
   }
   if (n === 4 && verb === "blocks" && c[1] === "info") {
     const b = await client.getBlockInfo(blockType(c[2]), intArg("NUMBER", c[3]));
-    out(`number: ${b.BlkNumber}`);
-    out(`block type (outer byte): ${b.BlkType}`);
-    out(`sub block type: ${b.SubBlkType ?? 0}`);
-    out(`language: ${b.BlkLang}`);
-    out(`flags: ${b.BlkFlags}`);
-    out(`MC7 size: ${b.MC7Size}`);
-    out(`load size: ${b.LoadSize}`);
-    out(`local data size: ${b.LocalData}`);
-    out(`SBB size: ${b.SBBLength}`);
-    out(`checksum: ${b.CheckSum}`);
-    out(`version: ${b.Version}`);
-    out(`code date (raw): ${b.CodeDate.toString("hex")}`);
-    out(`interface date (raw): ${b.IntfDate.toString("hex")}`);
-    out(`author: ${text(b.Author)}`);
-    out(`family: ${text(b.Family)}`);
-    out(`name: ${text(b.Header)}`);
+    out(`number: ${b.blkNumber}`);
+    out(`block type (outer byte): ${b.blkType}`);
+    out(`sub block type: ${b.subBlkType ?? 0}`);
+    out(`language: ${b.blkLang}`);
+    out(`flags: ${b.blkFlags}`);
+    out(`MC7 size: ${b.mc7Size}`);
+    out(`load size: ${b.loadSize}`);
+    out(`local data size: ${b.localData}`);
+    out(`SBB size: ${b.sbbLength}`);
+    out(`checksum: ${b.checksum}`);
+    out(`version: ${b.version}`);
+    out(`code date (raw): ${b.codeDate.toString("hex")}`);
+    out(`interface date (raw): ${b.intfDate.toString("hex")}`);
+    out(`author: ${text(b.author)}`);
+    out(`family: ${text(b.family)}`);
+    out(`name: ${text(b.header)}`);
     return 0;
   }
   if (n === 4 && verb === "blocks" && c[1] === "delete") {

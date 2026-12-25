@@ -44,15 +44,15 @@ test("pg block info has Snap7's layout", () => {
   const b = pgBlock(4);
   const info = pgBlockInfo(b);
   assert.deepEqual(
-    [info.BlkType, info.SubBlkType, info.BlkNumber, info.BlkLang, info.BlkFlags, info.MC7Size, info.LoadSize],
+    [info.blkType, info.subBlkType, info.blkNumber, info.blkLang, info.blkFlags, info.mc7Size, info.loadSize],
     [0x0a, 0x0a, 7, 5, 1, 4, 96],
   );
-  assert.deepEqual([info.LocalData, info.SBBLength, info.CheckSum, info.Version], [8, 20, 0, 0]);
-  assert.deepEqual(info.CodeDate, Buffer.from([1, 2, 3, 4, 0x22, 0x2d]));
-  assert.deepEqual(info.IntfDate, Buffer.from([0, 0, 0, 0, 0x22, 0x2e]));
-  assert.equal(info.Author.toString("latin1"), "AUTHOR  ");
-  assert.deepEqual(info.Family, Buffer.from("FAM\0\0\0\0\0", "latin1"));
-  assert.equal(info.Header.toString("latin1"), "MYDB    ");
+  assert.deepEqual([info.localData, info.sbbLength, info.checksum, info.version], [8, 20, 0, 0]);
+  assert.deepEqual(info.codeDate, Buffer.from([1, 2, 3, 4, 0x22, 0x2d]));
+  assert.deepEqual(info.intfDate, Buffer.from([0, 0, 0, 0, 0x22, 0x2e]));
+  assert.equal(info.author.toString("latin1"), "AUTHOR  ");
+  assert.deepEqual(info.family, Buffer.from("FAM\0\0\0\0\0", "latin1"));
+  assert.equal(info.header.toString("latin1"), "MYDB    ");
   assert.deepEqual(new Client().getPgBlockInfo(b), info);
   const codeIntoFooter = Buffer.from(b);
   codeIntoFooter[35] = 40;
@@ -61,15 +61,15 @@ test("pg block info has Snap7's layout", () => {
   }
 });
 
-const has = (events: SrvEvent[], code: number): boolean => events.some((e) => e.EvtCode === code);
+const has = (events: SrvEvent[], code: number): boolean => events.some((e) => e.code === code);
 const settle = (): Promise<void> => new Promise((r) => setTimeout(r, 20));
 
 test("server events, masks, read/write callback and client limit", async () => {
   const srv = new Server();
   let events: SrvEvent[] = [];
   let reads = 0;
-  srv.setEventsCallback((e) => events.push(e));
-  srv.setReadEventsCallback(() => reads++);
+  srv.on("event", (e) => events.push(e));
+  srv.on("read", () => reads++);
   srv.registerArea(SrvArea.DB, 1, Buffer.alloc(64));
   srv.registerArea(SrvArea.MK, 0, Buffer.alloc(16));
   await srv.start(0);
@@ -83,10 +83,10 @@ test("server events, masks, read/write callback and client limit", async () => {
   assert.equal(reads, 1);
   const [w, r] = events;
   assert.deepEqual(
-    [w.EvtCode, w.EvtParam1, w.EvtParam2, w.EvtParam3, w.EvtParam4, w.EvtSender],
+    [w.code, w.param1, w.param2, w.param3, w.param4, w.sender],
     [EVC_DATA_WRITE, SrvArea.DB, 1, 10, 4, 0x7f000001],
   );
-  assert.deepEqual([r.EvtCode, r.EvtParam1, r.EvtParam3, r.EvtParam4], [EVC_DATA_READ, SrvArea.MK, 2, 3]);
+  assert.deepEqual([r.code, r.param1, r.param3, r.param4], [EVC_DATA_READ, SrvArea.MK, 2, 3]);
   assert.equal(srv.eventText(r), "Read operation completed");
   await assert.rejects(c.dbRead(99, 0, 1));
   assert.equal(events.length, 2, "a refused item makes no event");
@@ -108,12 +108,12 @@ test("server events, masks, read/write callback and client limit", async () => {
   await c.dbWrite(1, 0, Buffer.from([1]));
   await c.dbRead(1, 0, 1);
   assert.deepEqual(
-    events.map((e) => e.EvtCode),
+    events.map((e) => e.code),
     [EVC_DATA_READ],
   );
   const picked = srv.pickEvent();
-  assert.ok(picked !== false && picked.EvtCode === EVC_DATA_WRITE);
-  assert.equal(srv.pickEvent(), false);
+  assert.equal(picked?.code, EVC_DATA_WRITE);
+  assert.equal(srv.pickEvent(), undefined);
   assert.equal(srv.getMask(MASK_LOG), EVC_DATA_WRITE);
   srv.setMask(MASK_LOG, 0xffffffff);
   srv.setMask(MASK_EVENT, 0xffffffff);
@@ -150,7 +150,7 @@ test("server events, masks, read/write callback and client limit", async () => {
   await new Promise<void>((resolve) => busy.listen(0, "127.0.0.1", resolve));
   const other = new Server();
   other.host = "127.0.0.1";
-  other.setEventsCallback((e) => events.push(e));
+  other.on("event", (e) => events.push(e));
   const address = busy.address();
   await assert.rejects(other.start(typeof address === "object" && address !== null ? address.port : 0));
   assert.ok(has(events, EVC_LISTENER_CANNOT_START));
@@ -177,12 +177,12 @@ test("a locked area holds off requests to it, in order, and not to other areas",
     assert.equal(done, false);
     assert.deepEqual(await other.dbRead(2, 0, 8), Buffer.alloc(8));
     db1.set([7, 7, 7, 7], 10);
-    assert.equal(srv.unlockArea(SrvArea.DB, 1), 0);
-    assert.equal(srv.unlockArea(SrvArea.DB, 1), 1);
+    assert.equal(srv.unlockArea(SrvArea.DB, 1), true);
+    assert.equal(srv.unlockArea(SrvArea.DB, 1), false);
     assert.deepEqual(await job, Buffer.from([7, 7, 7, 7]));
     assert.ok(c.getExecTime() >= 100, `exec time ${c.getExecTime()}`);
-    const [block] = await c.fullUpload(Block.DB, 1);
-    assert.equal(pgBlockInfo(block).MC7Size, 64);
+    const block = await c.fullUpload(Block.DB, 1);
+    assert.equal(pgBlockInfo(block).mc7Size, 64);
   } finally {
     await c.disconnect();
     await other.disconnect();
