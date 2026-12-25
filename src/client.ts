@@ -190,7 +190,7 @@ export class Client extends EventEmitter<ClientEvents> {
   port = 102;
   rack = 0;
   slot = 0;
-  pduLength = 480;
+  pduLength = 960;
   localTsap = 0x0100;
   remoteTsap: number | Uint8Array = 0x0102;
   connectionType = 1;
@@ -198,10 +198,11 @@ export class Client extends EventEmitter<ClientEvents> {
   multiReadMaxGap = 5;
   /** Merge and pack multi-variable reads (false sends one read per item). */
   useOptimizer = true;
+  /** The parallel jobs the PLC granted on connect. */
+  private grantedParallel = 1;
 
   private execTime = 0;
-  private parallel = 1;
-  private parallelSet = false;
+  private parallel = 8;
   private readonly params = new Map<Parameter, number>([
     [Parameter.LocalPort, 0],
     [Parameter.RemotePort, 102],
@@ -211,7 +212,7 @@ export class Client extends EventEmitter<ClientEvents> {
     [Parameter.SrcRef, 256],
     [Parameter.DstRef, 0],
     [Parameter.SrcTSap, 256],
-    [Parameter.PDURequest, 480],
+    [Parameter.PDURequest, 960],
   ]);
   private readonly lock = new Mutex();
   private readonly options: Required<Omit<ClientOptions, "rateLimitBurst" | "connectTimeout" | "receiveTimeout">> &
@@ -264,19 +265,18 @@ export class Client extends EventEmitter<ClientEvents> {
   }
 
   /**
-   * Requests a multi-variable read may have in flight at once. Connecting picks 1 to 8 by the PDU length unless it
-   * was set.
+   * Read requests that may be in flight at once, 8 unless set. The client asks for it on connect and never sends more
+   * than the PLC grants (an S7-1215C and an S7-1512SP: 3). 1 sends one request at a time, as writes always go.
    */
   get maxParallel(): number {
     return this.parallel;
   }
 
   set maxParallel(requests: number) {
-    if (!Number.isInteger(requests) || requests < 1) {
-      throw new RangeError(`maxParallel must be a positive integer, got ${requests}`);
+    if (!Number.isInteger(requests) || requests < 1 || requests > 0xffff) {
+      throw new RangeError(`maxParallel must be an integer from 1 to 65535, got ${requests}`);
     }
     this.parallel = requests;
-    this.parallelSet = true;
   }
 
   private emitSafely<K extends keyof ClientEvents>(event: K, ...args: ClientEvents[K]): void {
@@ -423,7 +423,6 @@ export class Client extends EventEmitter<ClientEvents> {
       await this.openConnection(timeout, generation, signal);
       this.execTime = Date.now() - started;
       this.startHeartbeat();
-      if (this.useOptimizer && !this.parallelSet) this.autoTuneParallel();
     } catch (e) {
       signal?.throwIfAborted();
       if (e instanceof S7Error) throw e;
@@ -454,10 +453,6 @@ export class Client extends EventEmitter<ClientEvents> {
     this.alive = true;
   }
 
-  private autoTuneParallel(): void {
-    this.parallel = this.pduLength >= 960 ? 8 : this.pduLength >= 480 ? 4 : this.pduLength >= 240 ? 2 : 1;
-  }
-
   async disconnect(): Promise<void> {
     this.generation++;
     this.stopHeartbeat();
@@ -479,7 +474,7 @@ export class Client extends EventEmitter<ClientEvents> {
   }
 
   private async setupCommunication(conn: ISOTCPConnection): Promise<void> {
-    const request = this.protocol.buildSetupCommunicationRequest(1, 1, this.pduLength);
+    const request = this.protocol.buildSetupCommunicationRequest(this.maxParallel, this.maxParallel, this.pduLength);
     await this.sendData(conn, request);
     const response = await this.receiveReply(conn, request);
     const negotiated = response.parameters?.pduLength;
@@ -487,6 +482,7 @@ export class Client extends EventEmitter<ClientEvents> {
       this.pduLength = negotiated < 64 ? 240 : negotiated;
       this.params.set(Parameter.PDURequest, this.pduLength);
     }
+    this.grantedParallel = Math.min(response.parameters?.maxAmqCaller ?? 1, response.parameters?.maxAmqCallee ?? 1);
   }
 
   private startHeartbeat(): void {
@@ -576,6 +572,11 @@ export class Client extends EventEmitter<ClientEvents> {
   private async sendData(conn: ISOTCPConnection, request: Uint8Array): Promise<void> {
     await this.rateLimiter.acquire();
     await conn.sendData(request);
+  }
+
+  private async sendAll(conn: ISOTCPConnection, requests: Buffer[]): Promise<void> {
+    if (this.options.maxRequestsPerSecond > 0) for (const request of requests) await this.sendData(conn, request);
+    else await conn.sendAll(requests);
   }
 
   private async receive(conn: ISOTCPConnection): Promise<Buffer> {
@@ -715,19 +716,16 @@ export class Client extends EventEmitter<ClientEvents> {
       const wl = Client.itemWordLen(area, wordLen);
       const maxChunk = this.readChunkCount(wl);
       checkAddressRange(start, wl, size);
+      const count = (i: number) => Math.min(size - i * maxChunk, maxChunk);
       const parts: Buffer[] = [];
-      let offset = 0;
-      let remaining = size;
-      do {
-        const count = Math.min(remaining, maxChunk);
-        const at = start + offset * Client.elementStep(wl);
-        const response = await this.sendReceiveWithReconnect(() =>
-          this.protocol.buildReadRequest(s7Area, dbNumber, at, wl, count),
-        );
-        parts.push(this.protocol.extractReadData(response, wl, count));
-        offset += count;
-        remaining -= count;
-      } while (remaining > 0);
+      await this.readAll(
+        Math.max(1, Math.ceil(size / maxChunk)),
+        (i) =>
+          this.protocol.buildReadRequest(s7Area, dbNumber, start + i * maxChunk * Client.elementStep(wl), wl, count(i)),
+        (i, response) => {
+          parts[i] = this.protocol.extractReadData(response, wl, count(i));
+        },
+      );
       this.execTime = Date.now() - started;
       return Buffer.concat(parts);
     });
@@ -1044,79 +1042,101 @@ export class Client extends EventEmitter<ClientEvents> {
     const working: ReadPacket[] = packets.map((p) => ({
       blocks: p.blocks.map((b) => ({ ...b, items: [...b.items], buffer: undefined })),
     }));
-    const multi: ReadPacket[] = [];
+    const whole: ReadPacket[] = [];
     for (const packet of working) {
-      if (packet.blocks.length === 1) {
-        const b = packet.blocks[0];
+      const b = packet.blocks[0];
+      // Nothing to read, or more than one reply holds: a read of its own.
+      if (packet.blocks.length === 1 && (b.byteLength === 0 || b.byteLength > this.readChunkCount(S7WordLen.BYTE))) {
         b.buffer = await this.readArea(
           AREA_MAP[b.area] !== undefined ? (b.area as Area) : Area.DB,
           b.dbNumber,
           b.startOffset,
           b.byteLength,
         );
-      } else multi.push(packet);
+      } else whole.push(packet);
     }
-    const specs = (p: ReadPacket) => p.blocks.map((b) => [b.area, b.dbNumber, b.startOffset, b.byteLength] as const);
-    if (this.maxParallel > 1 && multi.length > 1) {
-      const generation = this.generation;
-      try {
-        await this.executePacketsParallel(multi, specs);
-      } catch (e) {
-        if (!(e instanceof S7ConnectionError) || !this.options.autoReconnect || generation !== this.generation) throw e;
-        await this.doReconnect();
-        await this.executePacketsSequential(multi, specs);
-      }
-    } else await this.executePacketsSequential(multi, specs);
+    await this.readAll(
+      whole.length,
+      (i) =>
+        this.protocol.buildMultiReadRequest(
+          whole[i].blocks.map((b) => [b.area, b.dbNumber, b.startOffset, b.byteLength] as const),
+        ),
+      (i, response) =>
+        this.protocol
+          .extractMultiReadData(response, whole[i].blocks.length)
+          .forEach((buf, k) => (whole[i].blocks[k].buffer = buf)),
+    );
     return extractResults(working, items.length);
   }
 
-  private async executePacketsSequential(
-    packets: ReadPacket[],
-    specs: (p: ReadPacket) => ReadonlyArray<readonly [number, number, number, number]>,
+  /**
+   * Send COUNT read requests, as many in flight at once as the PLC granted, and hand each response to HANDLE, which may
+   * see them out of order. When the connection is lost and auto-reconnect is on, they are read again one at a time.
+   */
+  private async readAll(
+    count: number,
+    build: (i: number) => Buffer,
+    handle: (i: number, response: S7Response) => void,
   ): Promise<void> {
-    for (const packet of packets) {
-      const response = await this.sendReceiveWithReconnect(() => this.protocol.buildMultiReadRequest(specs(packet)));
-      this.protocol
-        .extractMultiReadData(response, packet.blocks.length)
-        .forEach((buf, i) => (packet.blocks[i].buffer = buf));
+    const window = Math.min(this.maxParallel, this.grantedParallel);
+    if (window > 1 && count > 1) {
+      const generation = this.generation;
+      try {
+        await this.lock.run(() => this.readParallel(count, window, build, handle));
+        return;
+      } catch (e) {
+        if (!(e instanceof S7ConnectionError) || !this.options.autoReconnect || generation !== this.generation) throw e;
+        await this.doReconnect();
+      }
     }
+    for (let i = 0; i < count; i++) handle(i, await this.sendReceiveWithReconnect(() => build(i)));
   }
 
-  private async executePacketsParallel(
-    packets: ReadPacket[],
-    specs: (p: ReadPacket) => ReadonlyArray<readonly [number, number, number, number]>,
+  /**
+   * Keep up to WINDOW requests in flight. After a refusal nothing more is sent, but every reply still on its way is read,
+   * so that none is left for the next request; the refusal of the earliest request is thrown.
+   */
+  private async readParallel(
+    count: number,
+    window: number,
+    build: (i: number) => Buffer,
+    handle: (i: number, response: S7Response) => void,
   ): Promise<void> {
-    for (let at = 0; at < packets.length; at += this.maxParallel) {
-      const chunk = packets.slice(at, at + this.maxParallel);
-      await this.lock.run(async () => {
-        this.signals.getStore()?.throwIfAborted();
-        const conn = this.getConnection();
-        const pending = new Map<number, ReadPacket>();
-        const requests = chunk.map((p) => {
-          const pdu = this.protocol.buildMultiReadRequest(specs(p));
-          pending.set(pdu.readUInt16BE(4), p);
-          return pdu;
-        });
-        for (const pdu of requests) await this.sendData(conn, pdu);
-        // Every reply is read, also after one reports an error, so that none is left for the next request.
-        let failure: unknown;
-        while (pending.size > 0) {
-          const pdu = await this.receive(conn);
-          const reference = pdu.length >= 6 ? pdu.readUInt16BE(4) : -1;
-          const packet = pending.get(reference);
-          if (packet === undefined) continue;
-          pending.delete(reference);
-          try {
-            this.protocol
-              .extractMultiReadData(this.protocol.parseResponse(pdu), packet.blocks.length)
-              .forEach((buf, i) => (packet.blocks[i].buffer = buf));
-          } catch (e) {
-            failure ??= e;
-          }
+    const conn = this.getConnection();
+    const pending = new Map<number, number>();
+    let next = 0;
+    let unexpected = 0;
+    let failure: { index: number; error: unknown } | undefined;
+    const signal = this.signals.getStore();
+    for (;;) {
+      if (signal?.aborted && next < count) failure ??= { index: next, error: signal.reason };
+      const burst: Buffer[] = [];
+      while (failure === undefined && next < count && pending.size < window) {
+        const pdu = build(next);
+        pending.set(pdu.readUInt16BE(4), next++);
+        burst.push(pdu);
+      }
+      if (burst.length > 0) await this.sendAll(conn, burst);
+      if (pending.size === 0) break;
+      const pdu = await this.receive(conn);
+      const reference = pdu.length >= 6 ? pdu.readUInt16BE(4) : -1;
+      const index = pending.get(reference);
+      if (index === undefined) {
+        if (++unexpected > 3) {
+          conn.fail();
+          throw new S7ConnectionError("The PLC keeps answering requests that were not sent");
         }
-        if (failure !== undefined) throw failure;
-      });
+        continue;
+      }
+      unexpected = 0;
+      pending.delete(reference);
+      try {
+        handle(index, this.protocol.parseResponse(pdu));
+      } catch (error) {
+        if (failure === undefined || index < failure.index) failure = { index, error };
+      }
     }
+    if (failure !== undefined) throw failure.error;
   }
 
   /** Write several items (at most MAX_VARS), checking every range before the first request. */

@@ -272,9 +272,14 @@ export class ISOTCPConnection {
 
   /** Send one S7 PDU in a COTP data frame. */
   async sendData(data: Uint8Array): Promise<void> {
+    await this.sendAll([data]);
+  }
+
+  /** Send S7 PDUs, each in a COTP data frame of its own, with one write. */
+  async sendAll(pdus: readonly Uint8Array[]): Promise<void> {
     if (!this.connected) throw new S7ConnectionError("Not connected");
     try {
-      await this.write(buildTpkt(buildCotpDt(data)));
+      await this.write(Buffer.concat(pdus.map((pdu) => buildTpkt(buildCotpDt(pdu)))));
     } catch (e) {
       this.fail();
       throw e;

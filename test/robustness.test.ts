@@ -39,11 +39,13 @@ class Peer {
     if (!last) dt[2] = 0;
     this.socket.write(buildTpkt(dt));
   }
-  async handshake(): Promise<void> {
+  /** Answer the connection request and the setup, granting PARALLEL requests at once. */
+  async handshake(parallel = 1): Promise<void> {
     await this.read();
     this.socket.write(buildTpkt(Buffer.from([6, 0xd0, 0, 1, 0, 1, 0])));
     const setup = await this.request();
-    this.send(Buffer.from([0x32, 3, 0, 0, setup[4], setup[5], 0, 8, 0, 0, 0, 0, 0xf0, 0, 0, 1, 0, 1, 0, 240]));
+    const head = [0x32, 3, 0, 0, setup[4], setup[5], 0, 8, 0, 0, 0, 0];
+    this.send(Buffer.from([...head, 0xf0, 0, 0, parallel, 0, parallel, 0, 240]));
   }
 }
 
@@ -191,11 +193,39 @@ test("connecting again closes the open connection", async () => {
   });
 });
 
+test("a long read has as many requests in flight as the PLC granted", async () => {
+  const chunk = 240 - 18;
+  await withPlc(
+    [
+      async (peer) => {
+        await peer.handshake(4);
+        for (let batch = 0; batch < 2; batch++) {
+          const requests: Buffer[] = [];
+          for (let i = 0; i < 4; i++) requests.push(await peer.request());
+          assert.equal(await peer.reader.waitData(0.02), false, "more than four requests at once");
+          for (const r of requests.reverse()) {
+            const count = r.readUInt16BE(16);
+            const start = r.readUIntBE(21, 3) / 8;
+            const reply = Buffer.concat([readReply(r), Buffer.alloc(count, start / chunk + 1)]);
+            reply.writeUInt16BE(count + 4, 8);
+            reply.writeUInt16BE(count * 8, 16);
+            peer.send(reply);
+          }
+        }
+      },
+    ],
+    async (client) => {
+      const data = await client.dbRead(1, 0, 8 * chunk);
+      assert.deepEqual(data, Buffer.concat(Array.from({ length: 8 }, (_, i) => Buffer.alloc(chunk, i + 1))));
+    },
+  );
+});
+
 test("an error reply in a parallel read leaves no replies behind", async () => {
   await withPlc(
     [
       async (peer) => {
-        await peer.handshake();
+        await peer.handshake(2);
         const requests = [await peer.request(), await peer.request()];
         for (const r of requests) peer.send(Buffer.from([0x32, 3, 0, 0, r[4], r[5], 0, 0, 0, 0, 0x81, 4]));
         peer.send(readReply(await peer.request(), 9));
@@ -376,11 +406,11 @@ test("a listener that throws does not change the operation", async () => {
   });
 });
 
-test("maxParallel is tuned on connect unless it was set", async () => {
+test("maxParallel is 8 unless it was set", async () => {
   await withServer(async (server) => {
-    const tuned = await new Client().connect("127.0.0.1", 0, 1, server.port);
-    assert.ok(tuned.maxParallel > 1);
-    await tuned.disconnect();
+    const standard = await new Client().connect("127.0.0.1", 0, 1, server.port);
+    assert.equal(standard.maxParallel, 8);
+    await standard.disconnect();
     const client = new Client();
     client.maxParallel = 1;
     await client.connect("127.0.0.1", 0, 1, server.port);
@@ -448,8 +478,9 @@ test("a reply that trickles in times out and closes the socket", async () => {
       async (peer) => {
         await peer.handshake();
         await peer.request();
-        closed = once(peer.socket, "close");
+        // The client drops the connection, which can reach the peer as a reset; once() would reject on that.
         peer.socket.on("error", () => {});
+        closed = new Promise((resolve) => peer.socket.once("close", resolve));
         // Empty data units that never end the reply, each within the timeout.
         const timer = setInterval(() => peer.send(Buffer.alloc(0), false), 100);
         await closed;
