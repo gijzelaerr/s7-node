@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- The client's timeout bounds a whole reply. Before, every byte or fragment that arrived restarted it, so a PLC that
+  trickled its reply could hold a call for minutes.
+- A connection that fails closes its socket at once; before, it stayed open and kept the process alive.
 - Several requests at once on one client (`Promise.all`) work: a reply is matched with its own request instead of the
   last one built, so they no longer fail with a timeout. The heartbeat no longer disturbs requests either.
 - Operations that lose the connection together reconnect once, a reconnection waits until the PDU length is negotiated

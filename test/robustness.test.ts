@@ -263,3 +263,27 @@ test("a closed PPI transport stops listening to its stream", () => {
   transport.close();
   assert.equal(stream.listenerCount("data"), before);
 });
+
+test("a reply that trickles in times out and closes the socket", async () => {
+  let closed: Promise<unknown> | undefined;
+  await withPlc(
+    [
+      async (peer) => {
+        await peer.handshake();
+        await peer.request();
+        closed = once(peer.socket, "close");
+        peer.socket.on("error", () => {});
+        // Empty data units that never end the reply, each within the timeout.
+        const timer = setInterval(() => peer.send(Buffer.alloc(0), false), 100);
+        await closed;
+        clearInterval(timer);
+      },
+    ],
+    async (client) => {
+      const start = Date.now();
+      await assert.rejects(client.dbRead(1, 0, 4), /timeout|timed out/i);
+      assert.ok(Date.now() - start < 3000);
+      await closed;
+    },
+  );
+});

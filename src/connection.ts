@@ -208,11 +208,12 @@ export class ISOTCPConnection {
       routing: this.routing,
     });
     await this.write(buildTpkt(cr));
-    const head = await this.readExact(4);
+    const deadline = performance.now() + this.timeout * 1000;
+    const head = await this.readExact(4, deadline);
     if (head[0] !== 3) throw new S7ConnectionError(`Invalid TPKT version in response: ${head[0]}`);
     const length = head.readUInt16BE(2);
     if (length < 7) throw new S7ConnectionError("Invalid TPKT length");
-    const cc = parseCotpCc(await this.readExact(length - 4));
+    const cc = parseCotpCc(await this.readExact(length - 4, deadline));
     this.dstRef = cc.dstRef;
     if (cc.tpduSize !== undefined) this.pduSize = cc.tpduSize;
   }
@@ -234,12 +235,19 @@ export class ISOTCPConnection {
     });
   }
 
-  private async readExact(n: number): Promise<Buffer> {
+  /** Give up on the connection: a later reply could not be told from the answer to another request. */
+  fail(): void {
+    this.connected = false;
+    this.socket?.destroy();
+  }
+
+  /** Read N bytes before DEADLINE (a performance.now() time), however slowly they arrive. */
+  private async readExact(n: number, deadline: number): Promise<Buffer> {
     if (this.reader === undefined) throw new S7ConnectionError("Stream not initialized");
     try {
-      return await this.reader.readExact(n, this.timeout);
+      return await this.reader.readExact(n, (deadline - performance.now()) / 1000);
     } catch (e) {
-      this.connected = false;
+      this.fail();
       throw e;
     }
   }
@@ -261,44 +269,45 @@ export class ISOTCPConnection {
     try {
       await this.write(buildTpkt(buildCotpDt(data)));
     } catch (e) {
-      this.connected = false;
+      this.fail();
       throw e;
     }
   }
 
-  /** Receive one S7 PDU, reassembled when the peer split it over several COTP data frames. */
+  /** Receive one S7 PDU, reassembled when the peer split it over several COTP data frames, within the timeout. */
   async receiveData(): Promise<Buffer> {
     if (!this.connected) throw new S7ConnectionError("Not connected");
+    const deadline = performance.now() + this.timeout * 1000;
     const parts: Buffer[] = [];
     let size = 0;
     for (;;) {
-      const [part, last] = await this.receiveDataUnit();
+      const [part, last] = await this.receiveDataUnit(deadline);
       parts.push(part);
       size += part.length;
       if (size > MAX_REASSEMBLED) {
-        this.connected = false;
+        this.fail();
         throw new S7ConnectionError(`The peer sent an S7 PDU of more than ${MAX_REASSEMBLED} bytes`);
       }
       if (last) return parts.length === 1 ? part : Buffer.concat(parts);
     }
   }
 
-  private async receiveDataUnit(): Promise<[Buffer, boolean]> {
-    const head = await this.readExact(4);
+  private async receiveDataUnit(deadline: number): Promise<[Buffer, boolean]> {
+    const head = await this.readExact(4, deadline);
     if (head[0] !== 3) {
-      this.connected = false;
+      this.fail();
       throw new S7ConnectionError(`Invalid TPKT version: ${head[0]}`);
     }
     const length = head.readUInt16BE(2);
     if (length < 7) {
-      this.connected = false;
+      this.fail();
       throw new S7ConnectionError("Invalid TPKT length");
     }
-    const payload = await this.readExact(length - 4);
+    const payload = await this.readExact(length - 4, deadline);
     try {
       return [parseCotpData(payload), isLastDataUnit(payload)];
     } catch (e) {
-      this.connected = false;
+      this.fail();
       throw e;
     }
   }
