@@ -31,9 +31,10 @@ jobs:
         run: python -m pip install "python-snap7 @ git+https://github.com/gijzelaerr/python-snap7@$(cat SNAP7_PIN)"
       - name: Build
         run: npm ci && npm run build
+      # A small heap: otherwise it grows for minutes before it is collected, which looks like a leak.
       - name: Run every kind of trouble
         env:
           SECONDS_PER_MODE: ${{ inputs.seconds || '300' }}
         run: >
           python integration/stress.py --seconds "$SECONDS_PER_MODE" --seed "$GITHUB_RUN_NUMBER" --
-          node dist/test/stress.js
+          node --max-old-space-size=32 --max-semi-space-size=1 dist/test/stress.js
