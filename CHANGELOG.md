@@ -54,6 +54,8 @@ Fixes:
 - `PPITransport.close` stops listening to the stream, so it can be opened again.
 - The `operation` event reports every operation when several run at once.
 - Errors carry the original error as `cause`; `ReadVarItem` and `WriteVarItem` are exported.
+- `renderPlc4x` keeps the number of elements of a BOOL array. `DB1.DBX9.4:BOOL[6]` was written as
+  `DB1.DBX9.4:BOOL`, which reads back as a single bit.
 
 ## 0.1.0 (2026-12-24)
 

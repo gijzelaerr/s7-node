@@ -571,11 +571,11 @@ export function renderPlc4x(tag: Tag): string {
   else if (tag.count > 1) dtPart = `${tag.datatype}[${tag.count}]`;
   else dtPart = tag.datatype;
   if (tag.area === Area.DB) {
-    if (up === "BOOL") return `DB${tag.dbNumber}.DBX${tag.byteOffset}.${tag.bit}:BOOL`;
+    if (up === "BOOL") return `DB${tag.dbNumber}.DBX${tag.byteOffset}.${tag.bit}:${upper(dtPart)}`;
     return `DB${tag.dbNumber}:${tag.byteOffset}:${dtPart}`;
   }
   const prefix = AREA_PREFIX.get(tag.area) ?? "?";
-  if (up === "BOOL") return `${prefix}${tag.byteOffset}.${tag.bit}:BOOL`;
+  if (up === "BOOL") return `${prefix}${tag.byteOffset}.${tag.bit}:${upper(dtPart)}`;
   return `${prefix}${tag.byteOffset}:${dtPart}`;
 }
 
